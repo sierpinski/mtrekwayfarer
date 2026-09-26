@@ -34,6 +34,17 @@ export function normalize(text) {
 const R = (re, f) => ({ re, f });
 const RULES = [
   R(/\b(help|what can i say|list commands|commands)\b/, () => ({ k: 'help' })),
+  // multiplayer (message bodies are handled before parsing, from the raw text)
+  R(/\b(multiplayer|wayfarers( menu)?|leaderboards?|leader board|high ?scores?|top (lists?|captains|players|scores)|who is (online|playing)|other captains)\b/, () => ({ k: 'mp' })),
+  R(/\b(?:offer (?:a )?team(?: up)?(?: to| with)?|invite|team up with|form (?:a )?team with|propose (?:a )?team (?:to|with))\s+(?:captain\s+)?(.+?)(?:\s+to (?:join )?(?:our |the |a |my )?team)?$/, m => ({ k: 'teamOffer', q: m[1] })),
+  R(/\b(accept|join)\b.*\b(team|invitation|invite)\b/, () => ({ k: 'teamReply', v: true })),
+  R(/\b(reject|decline|refuse|ignore)\b.*\b(team|invitation|invite|offer)\b/, () => ({ k: 'teamReply', v: false })),
+  R(/\b(disband|dissolve|break up)( the| our| my)? team\b/, () => ({ k: 'teamDisband' })),
+  R(/\b(leave|quit|exit)( the| our| my)? team\b/, () => ({ k: 'teamLeave' })),
+  R(/\bunblock\s+(?:captain\s+)?(.+)/, m => ({ k: 'unblock', q: m[1] })),
+  R(/\bblock\s+(?:captain\s+)?(.+)/, m => ({ k: 'block', q: m[1] })),
+  R(/\b(course|go|head|fly|take us|navigate|warp|coordinates)\b.*\b(message|sender|messenger)\b/, () => ({ k: 'msgCourse' })),
+  R(/\b(recover|collect|claim|salvage|pick up|get)\b.*\b(credits|money|wreck|cache)\b|\b(go|head|fly|course)\b.*\bwreck\b/, () => ({ k: 'cache' })),
   R(/\bself destruct\b/, () => ({ k: 'fun', text: 'Self-destruct is disabled on Wayfarer-class hulls, Captain. The Admiralty was very clear about that.' })),
   R(/\bcloak/, () => ({ k: 'fun', text: 'We have no cloaking device, Captain. The Treaty of Cinder Gate forbids them anyway.' })),
   R(/\btractor beam\b/, () => ({ k: 'fun', text: 'Our tractor emitters have not been installed yet. I have filed a complaint.' })),
@@ -75,7 +86,11 @@ const RULES = [
     const v = { full: 1, half: 0.5, quarter: 0.25, '1 quarter': 0.25, 'one third': 0.33, '1 third': 0.33, 'two thirds': 0.66, '2 thirds': 0.66, '3 quarter': 0.75, 'three quarter': 0.75, slow: 0.2, 'dead slow': 0.1, ahead: 1 }[w] ?? 1;
     return { k: 'throttle', v };
   }),
+  R(/\b(heading|bearing|course)\s+(\d{1,3})\s+mark\s+(minus |negative |down |-)?(\d{1,2})(?:\s(\d))?\b/, m => ({ k: 'heading', v: +m[2] % 360, mark: (m[3] ? -1 : 1) * Math.min(80, m[5] && +m[4] < 10 ? +m[4] * 10 + +m[5] : +m[4]) })), // "mark three zero" = 30
   R(/\b(heading|bearing|course)\s+(\d{1,3})\b/, m => ({ k: 'heading', v: +m[2] % 360 })),
+  R(/\b(level off|level out|level flight|return to the plane|zero pitch)\b/, () => ({ k: 'level' })),
+  R(/\b(climb|ascend|pitch up|nose up|pull up)\b\s*(\d{1,2})?/, m => ({ k: 'pitchBy', v: +m[2] || 30 })),
+  R(/\b(dive|descend|pitch down|nose down)\b\s*(\d{1,2})?/, m => ({ k: 'pitchBy', v: -(+m[2] || 30) })),
   R(/\b(set|plot|lay in)( a| the)? course( for| to)?\s+(.*)/, m => ({ k: 'course', q: m[4], engage: true })),
   R(/\b(take (?:us|me)|bring us|get us|go|head|navigate|fly|proceed|warp|jump|move|travel|return|course|set sail)( back| over| on)? (to|toward|towards|for|home)\s*(.*)/, m => ({ k: 'course', q: m[3] === 'home' ? 'home' : m[4], engage: true })),
   R(/\b(come about|turn around|reverse course|about face|1 80)\b/, () => ({ k: 'turnBy', v: 180 })),

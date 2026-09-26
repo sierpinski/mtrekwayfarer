@@ -3,6 +3,7 @@
 export const SECTOR = 10000;          // world units per sector
 export const GAL = 200;               // sectors per side
 export const GAL_R = 96;              // galactic disk radius in sectors
+export const DISK_H = 24000;          // the disk is this many units thick either side of the galactic plane
 
 export function hash3(a, b, c = 0) {
   let h = Math.imul(a | 0, 0x27d4eb2d) ^ Math.imul(b | 0, 0x165667b1) ^ Math.imul(c | 0, 0x9e3779b1);
@@ -173,6 +174,20 @@ export class Galaxy {
       this.capitals[f] = [Math.round(C + Math.cos(a) * d), Math.round(C + Math.sin(a) * d)];
     });
     this.radii = { accord: 30, khoss: 30, ilithi: 26, sarn: 22, vael: 12 };
+    this.tOff = 0; // clients set this so their orbits line up with the host's clock
+  }
+  now() { return Date.now() / 1000 + this.tOff; }
+  // Planets and stations orbit their star on tilted circular Keplerian-ish paths (inner bodies move faster),
+  // so x/y/z are live getters driven by the shared clock rather than stored numbers.
+  orbiter(o, c, rad, incl, node) {
+    const w = 22 * Math.sqrt(1500 / rad) / rad, a0 = o.a0, gal = this; // ~20 units/s near the star, slower further out
+    o.path = { cx: c.x, cy: c.y, cz: c.z, r: rad, w, incl, node };
+    const at = () => orbitPoint(o.path, a0 + w * gal.now());
+    Object.defineProperties(o, {
+      x: { get: () => at()[0], enumerable: true },
+      y: { get: () => at()[1], enumerable: true },
+      z: { get: () => at()[2], enumerable: true },
+    });
   }
   // territorial control: {owner, control 0..1}
   control(sx, sy) {
@@ -197,6 +212,7 @@ export class Galaxy {
     // stars wander well off the sector centre (separate stream, so names/types stay stable), which hides the grid
     const rj = rng(hash3(sx, sy, this.seed ^ 0x5eed)), ox = sx * SECTOR, oz = sy * SECTOR;
     const cx = ox + SECTOR / 2 + (rj() + rj() - 1) * SECTOR * 0.36, cz = oz + SECTOR / 2 + (rj() + rj() - 1) * SECTOR * 0.36;
+    const cy = (rj() + rj() - 1) * 2200; // systems sit above and below the galactic plane
     s = { sx, sy, key, ...ctl, planets: [], base: null, star: null, danger: 0 };
     if (ctl.region === 'Intergalactic Void' || sx < 0 || sy < 0 || sx >= GAL || sy >= GAL) { this.cache.set(key, s); s.danger = 0; return s; }
     const nameFaction = ctl.owner && ctl.owner !== 'hollow' ? ctl.owner : pick(r, ['accord', 'sarn', 'khoss']);
@@ -204,18 +220,18 @@ export class Galaxy {
     let tot = STAR_TYPES.reduce((a, b) => a + b.w, 0), q = r() * tot, st = STAR_TYPES[0];
     for (const t of STAR_TYPES) { q -= t.w; if (q <= 0) { st = t; break; } }
     const starName = makeName(r, nameFaction, 2, 3);
-    s.star = { name: starName, type: st.t, color: st.c, radius: st.r * (0.85 + r() * 0.3), x: cx, z: cz };
+    s.star = { name: starName, type: st.t, color: st.c, radius: st.r * (0.85 + r() * 0.3), x: cx, y: cy, z: cz };
     s.name = starName;
-    const sr = s.star.radius, np = Math.floor(r() * 7);
+    const sr = s.star.radius, np = Math.floor(r() * 7), jit = [];
     for (let i = 0; i < np; i++) {
-      const orbit = sr + 900 + i * 560 + r() * 300, ang = r() * Math.PI * 2;
+      jit.push(r()); const ang = r() * Math.PI * 2; // radial layout happens below, once the base is known
       const type = pick(r, i < 1 ? PTYPES_IN : i < 4 ? PTYPES_MID : PTYPES_OUT);
       const radius = type === 'gas' ? 260 + r() * 180 : 70 + r() * 110;
       const livable = LIVABLE[type];
       const inhabited = ctl.owner && ctl.owner !== 'hollow' ? r() < livable * (0.4 + ctl.control) : r() < livable * 0.15;
       const pf = inhabited ? (ctl.owner && ctl.owner !== 'hollow' ? ctl.owner : 'sarn') : null;
       const p = {
-        id: `p:${sx}:${sy}:${i}`, name: starName + ' ' + roman(i + 1), type, radius, x: cx + Math.cos(ang) * orbit, z: cz + Math.sin(ang) * orbit,
+        id: `p:${sx}:${sy}:${i}`, name: starName + ' ' + roman(i + 1), type, radius, a0: ang,
         inhabited, faction: pf, pop: inhabited ? Math.round((0.1 + r() * 9.9) * livable * 10) / 10 : 0, seed: hash3(sx, sy, 1000 + i),
         ruins: !inhabited && r() < (ctl.owner === 'vael' ? 0.5 : 0.04), rings: type === 'gas' && r() < 0.5, tint: r(),
       };
@@ -226,13 +242,22 @@ export class Galaxy {
     let baseChance = ctl.owner && ctl.owner !== 'hollow' ? 0.05 + 0.28 * ctl.control : (ctl.owner === 'hollow' ? 0.0 : 0.06);
     if (isCap || r() < baseChance) {
       const bf = isCap ? isCap[0] : (ctl.owner && ctl.owner !== 'hollow' ? ctl.owner : 'sarn');
-      const ang = r() * Math.PI * 2, d = sr + 800 + r() * 900; // always well clear of the corona
+      const ang = r() * Math.PI * 2, laneJit = r();
       const id = `b:${sx}:${sy}`;
       const nm = isCap && bf === 'accord' ? 'Peterson Station'
         : bf === 'sarn' ? `${makeName(r, 'sarn')} Free Port` : bf === 'khoss' ? `Bastion ${makeName(r, 'khoss')}` : bf === 'ilithi' ? `Spire of ${makeName(r, 'ilithi')}`
         : bf === 'vael' ? `Vael Beacon ${roman(1 + Math.floor(r() * 9))}` : `Starbase ${makeName(r, 'accord', 1, 1)}-${100 + Math.floor(r() * 900)}`;
-      s.base = { id, name: nm, faction: bf, x: cx + Math.cos(ang) * d, z: cz + Math.sin(ang) * d, capital: !!isCap, officer: makePerson(hash3(sx, sy, 77), bf) };
+      s.base = { id, name: nm, faction: bf, a0: ang, laneJit, capital: !!isCap, officer: makePerson(hash3(sx, sy, 77), bf) };
     }
+    // Orbital lanes: each body gets its own annulus, so nothing ever passes through anything else.
+    // The station sits just outside the most populous world (or innermost, if the system is empty).
+    let edge = sr + 600, busiest = -1;
+    s.planets.forEach((p, i) => { if (p.pop > (s.planets[busiest]?.pop ?? 0)) busiest = i; });
+    // Tilts come from their own stream too. Orbits of different radii can't meet whatever their tilt.
+    const ri = rng(hash3(sx, sy, this.seed ^ 0x0b17)), sysNode = ri() * Math.PI * 2, sysIncl = (ri() - 0.5) * 0.3;
+    const lane = (o, half, j, spread) => { const rad = edge + half + j * 220; edge = rad + half; this.orbiter(o, s.star, rad, sysIncl + (ri() - 0.5) * spread, sysNode + (ri() - 0.5) * 1.2); };
+    if (s.base && busiest < 0) lane(s.base, 420, s.base.laneJit, 0.1);
+    s.planets.forEach((p, i) => { lane(p, p.radius + 200, jit[i], 0.35); if (s.base && i === busiest) lane(s.base, 420, s.base.laneJit, 0.1); });
     s.danger = ctl.owner === 'hollow' ? 0.6 + ctl.control * 0.4 : !ctl.owner ? (s.region === 'the Ashen Reach' ? 0.75 : 0.45)
       : { accord: 0.12, khoss: 0.3, ilithi: 0.15, sarn: 0.25, vael: 0.2 }[ctl.owner] * (1.3 - ctl.control);
     this.cache.set(key, s);
@@ -284,6 +309,12 @@ export function missionsAt(gal, locId, timeBucket) {
     }
   }
   return out;
+}
+
+// point on a tilted circular orbit at angle a: [x, y, z]
+export function orbitPoint(o, a) {
+  const c = Math.cos(a) * o.r, sn = Math.sin(a) * o.r, ci = Math.cos(o.incl), cn = Math.cos(o.node), sg = Math.sin(o.node);
+  return [o.cx + c * cn - sn * ci * sg, o.cy + sn * Math.sin(o.incl), o.cz + c * sg + sn * ci * cn];
 }
 
 // price factor by location & reputation

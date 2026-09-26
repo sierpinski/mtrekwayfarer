@@ -16,7 +16,7 @@ const ScrubShader = {
       gl_FragColor=vec4(clamp(c.rgb,0.0,48.0),clamp(c.a,0.0,1.0)); }`,
 };
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { FACTIONS, sectorOf, hash3, rng, strHash } from '/shared/galaxy.js';
+import { FACTIONS, sectorOf, hash3, rng, strHash, orbitPoint } from '/shared/galaxy.js';
 
 // ------------------------------------------------------------------ shared textures
 const canvasTex = (w, h, draw, srgb = true) => { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); const t = new THREE.CanvasTexture(c); if (srgb) t.colorSpace = THREE.SRGBColorSpace; return t; };
@@ -35,6 +35,29 @@ const fireTex = canvasTex(128, 128, (g) => { // lumpy fireball
 }, false);
 const sprite = (tex, color, size, opacity = 1) => { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, color, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity })); s.scale.setScalar(size); return s; };
 const glowSprite = (color, size, opacity = 1) => sprite(glowTex, color, size, opacity);
+for (const t of [glowTex, flareTex, fireTex]) t.userData.shared = true;
+
+// Geometry reused by every planet, star, beam and debris chunk (scaled per instance) instead of rebuilt each time.
+const shared = g => { g.userData.shared = true; return g; };
+const GEO = {
+  sphere64: shared(new THREE.SphereGeometry(1, 64, 32)), sphere48: shared(new THREE.SphereGeometry(1, 48, 24)), sphere32: shared(new THREE.SphereGeometry(1, 32, 16)),
+  beam: shared(new THREE.CylinderGeometry(1, 1, 1, 8, 1, true)), box: shared(new THREE.BoxGeometry(1, 1, 1)), ring: shared(new THREE.RingGeometry(0.8, 1, 64)),
+  loot: shared(new THREE.OctahedronGeometry(14, 0)),
+  circle: shared(new THREE.BufferGeometry().setFromPoints(Array.from({ length: 160 }, (_, i) => new THREE.Vector3(Math.cos(i / 160 * Math.PI * 2), 0, Math.sin(i / 160 * Math.PI * 2))))),
+};
+const orbitLineMat = new THREE.LineBasicMaterial({ color: '#5d86b8', transparent: true, opacity: 0.16, depthWrite: false }); orbitLineMat.userData.shared = true;
+// Free GPU buffers for anything we created per-instance. Shared geometry, materials and textures are
+// flagged and skipped; sprites share one internal geometry inside three.js, so theirs is never touched.
+function disposeTree(root) {
+  root.traverse(o => {
+    if (o.geometry && !o.isSprite && !o.geometry.userData.shared) o.geometry.dispose();
+    for (const m of Array.isArray(o.material) ? o.material : o.material ? [o.material] : []) {
+      if (m.userData.shared) continue;
+      if (m.map?.userData.own) m.map.dispose();
+      m.dispose();
+    }
+  });
+}
 
 // ------------------------------------------------------------------ noise for procedural textures
 function noise3(seed) {
@@ -66,32 +89,29 @@ function palAt(pal, t) {
   }
   return hexRGB(pal[pal.length - 1][1]);
 }
-const texCache = new Map();
-function planetTextures(p) {
-  if (texCache.has(p.id)) return texCache.get(p.id);
-  const W = 512, H = 256, n = noise3(p.seed), pal = PAL[p.type] || PAL.barren, hue = p.tint * 0.5 - 0.25;
-  const mk = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; return c; };
-  const cc = mk(), g = cc.getContext('2d'), img = g.createImageData(W, H);
-  const clouds = ['terran', 'ocean', 'jungle', 'ice'].includes(p.type) ? mk() : null, cg = clouds?.getContext('2d'), cimg = cg?.createImageData(W, H);
-  const lights = p.inhabited ? mk() : null, lg = lights?.getContext('2d'), limg = lg?.createImageData(W, H);
-  for (let y = 0; y < H; y++) {
-    const lat = (y / H - 0.5) * Math.PI;
-    for (let x = 0; x < W; x++) {
-      const lon = x / W * Math.PI * 2, cx = Math.cos(lat) * Math.cos(lon), cy = Math.sin(lat), cz = Math.cos(lat) * Math.sin(lon);
-      let v;
-      if (p.type === 'gas') v = (Math.sin(cy * 16 + fbm(n, cx * 2, cy * 7, cz * 2, 3) * 6) * 0.5 + 0.5) * 0.7 + n(cx * 6, cy * 6, cz * 6) * 0.3;
-      else { v = fbm(n, cx * 1.7 + 9, cy * 1.7 + 3, cz * 1.7, 5); v = Math.min(1, Math.max(0, (v - 0.5) * 2 + 0.5)); }
-      if ((p.type === 'terran' || p.type === 'ocean') && Math.abs(cy) > 0.9) v = 1;
-      let [r, gg, b] = palAt(pal, v);
-      if (p.type === 'gas') { r += hue * 90; b -= hue * 90; }
-      const i = (y * W + x) * 4; img.data[i] = r; img.data[i + 1] = gg; img.data[i + 2] = b; img.data[i + 3] = 255;
-      if (clouds) { const c = fbm(n, cx * 3 + 40, cy * 5, cz * 3, 4), a = Math.max(0, (c - 0.52) * 4); cimg.data[i] = cimg.data[i + 1] = cimg.data[i + 2] = 255; cimg.data[i + 3] = Math.min(230, a * 255); }
-      if (lights) { const land = v > 0.52 && v < 0.85, city = n(cx * 40, cy * 40, cz * 40), on = land && city > 0.62 ? (city - 0.62) * 6 : 0; limg.data[i] = 255 * on; limg.data[i + 1] = 190 * on; limg.data[i + 2] = 110 * on; limg.data[i + 3] = 255; }
-    }
-  }
-  g.putImageData(img, 0, 0); cg?.putImageData(cimg, 0, 0); lg?.putImageData(limg, 0, 0);
-  const T = c => { if (!c) return null; const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t; };
-  const out = { map: T(cc), clouds: T(clouds), lights: T(lights) }; texCache.set(p.id, out); return out;
+// Planet maps are built by a small worker pool (see planetWorker.js). Until they arrive a planet wears
+// 1x1 placeholder maps of the same kinds, so swapping the real ones in never forces a shader recompile.
+const pxTex = css => { const t = canvasTex(1, 1, g => { g.fillStyle = css; g.fillRect(0, 0, 1, 1); }); t.userData.shared = true; return t; };
+const BLANK = { white: pxTex('#ffffff'), black: pxTex('#000000'), clear: pxTex('rgba(255,255,255,0)') };
+const texCache = new Map(); // planet id -> {map, clouds, lights}, kept in LRU order
+const texWanted = new Map(); // planet id -> planet, waiting for a worker
+const texBusy = new Set();
+let workers = null;
+function texWorkers(onDone) {
+  if (workers) return workers;
+  const n = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 4) - 2));
+  workers = Array.from({ length: n }, () => {
+    const w = new Worker(new URL('./planetWorker.js', import.meta.url), { type: 'module' });
+    w.onmessage = e => { w.job = null; onDone(e.data); };
+    w.onerror = e => { console.error('planet worker', e.message); if (w.job) { texBusy.delete(w.job); w.job = null; } };
+    return w;
+  });
+  return workers;
+}
+function texFromPixels(arr, W, H) {
+  if (!arr) return null;
+  const c = document.createElement('canvas'); c.width = W; c.height = H; c.getContext('2d').putImageData(new ImageData(arr, W, H), 0, 0);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t;
 }
 const ATMO = { terran: '#6ab8ff', ocean: '#5aa0ff', jungle: '#8aff9a', desert: '#ffc890', ice: '#c8e8ff', gas: '#ffd8a8', lava: '#ff6030' };
 function atmosphere(color, r) {
@@ -100,7 +120,7 @@ function atmosphere(color, r) {
     vertexShader: 'varying vec3 n; varying vec3 v; void main(){ n=normalize(normalMatrix*normal); vec4 mv=modelViewMatrix*vec4(position,1.); v=normalize(-mv.xyz); gl_Position=projectionMatrix*mv; }',
     fragmentShader: 'uniform vec3 c; varying vec3 n; varying vec3 v; void main(){ float d=clamp(abs(dot(normalize(n),normalize(v))),0.0,1.0); float f=pow(1.0-d,2.2); gl_FragColor=vec4(c*1.4, f); }',
   });
-  return new THREE.Mesh(new THREE.SphereGeometry(r * 1.1, 48, 24), m);
+  const o = new THREE.Mesh(GEO.sphere48, m); o.scale.setScalar(r * 1.1); return o;
 }
 function starMaterial(color) {
   return new THREE.ShaderMaterial({
@@ -145,6 +165,7 @@ function hullMaterials(faction) {
     window: new THREE.MeshStandardMaterial({ color: '#111', emissive: '#bfe8ff', emissiveIntensity: 2.2, metalness: 0.2, roughness: 0.1 }),
     crystal: new THREE.MeshPhysicalMaterial({ color: fc, emissive: fc, emissiveIntensity: 0.6, metalness: 0, roughness: 0.05, transparent: true, opacity: 0.9, flatShading: true }),
   };
+  for (const k in m) m[k].userData.shared = true;
   hullMats.set(faction, m); return m;
 }
 
@@ -236,7 +257,7 @@ function buildShipModel(faction, cls, tier) {
 }
 function cloneShip(faction, cls, tier) {
   const key = faction + cls + tier;
-  if (!shipCache.has(key)) shipCache.set(key, buildShipModel(faction, cls, tier));
+  if (!shipCache.has(key)) { const m = buildShipModel(faction, cls, tier); m.traverse(o => { if (o.geometry) o.geometry.userData.shared = true; }); shipCache.set(key, m); }
   const src = shipCache.get(key), g = src.clone();
   g.userData = { hp: src.userData.hp, halo: src.userData.halo ? g.children[src.children.indexOf(src.userData.halo)] : null };
   return g;
@@ -290,7 +311,7 @@ export class Renderer {
     this.shipLayer = new THREE.Group(); this.scene.add(this.shipLayer);
     this.fx = new THREE.Group(); this.scene.add(this.fx);
     this.bodies = new Map(); this.shipObjs = new Map(); this.torpObjs = new Map(); this.lootObjs = new Map(); this.effects = [];
-    this.view = 'chase'; this.yaw = 0; this.pitch = 0.22; this.zoom = 1; this.origin = { x: 0, z: 0 }; this.shake = 0; this.time = 0;
+    this.view = 'chase'; this.yaw = 0; this.pitch = 0.22; this.zoom = 1; this.origin = { x: 0, y: 0, z: 0 }; this.shake = 0; this.time = 0;
     this.buildStreaks(); this.buildDust();
     this.bodySector = null;
     this.post = true;
@@ -373,31 +394,90 @@ export class Renderer {
       if (!this.bodies.has(sid)) {
         const g = new THREE.Group(), st = s.star, c = new THREE.Color(st.color);
         if (near) {
-          const mat = starMaterial(st.color); g.add(new THREE.Mesh(new THREE.SphereGeometry(st.radius, 48, 24), mat)); g.userData.starMat = mat;
+          const mat = starMaterial(st.color), core = new THREE.Mesh(GEO.sphere48, mat); core.scale.setScalar(st.radius); g.add(core); g.userData.starMat = mat;
           g.add(glowSprite(c, st.radius * 4, 0.45)); g.add(glowSprite('#ffffff', st.radius * 2, 0.3));
           const fl = sprite(flareTex, c, st.radius * 8, 0.12); fl.scale.y = st.radius * 0.8; g.add(fl);
+          for (const b of [...s.planets, s.base]) if (b?.path) { // faint orbit tracks, tilted like the orbits themselves
+            const pts = []; for (let k = 0; k < 160; k++) { const [px, py, pz] = orbitPoint(b.path, k / 160 * Math.PI * 2); pts.push(new THREE.Vector3(px - st.x, py - st.y, pz - st.z)); }
+            g.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), orbitLineMat));
+          }
         } else g.add(glowSprite(c, st.radius * 3.5, 0.5));
-        this.world.add(g); this.bodies.set(sid, { obj: g, x: st.x, z: st.z, star: true });
+        this.world.add(g); this.bodies.set(sid, { obj: g, x: st.x, y: st.y, z: st.z, star: true });
       }
       if (!near) continue;
       for (const p of s.planets) {
         want.add(p.id); if (this.bodies.has(p.id)) continue;
-        const g = new THREE.Group(), tx = planetTextures(p);
-        const m = new THREE.Mesh(new THREE.SphereGeometry(p.radius, 64, 32), new THREE.MeshStandardMaterial({ map: tx.map, bumpMap: tx.map, bumpScale: 1.5, roughness: p.type === 'ocean' ? 0.55 : 0.9, metalness: 0, envMapIntensity: 0.05, emissiveMap: tx.lights || null, emissive: tx.lights ? '#ffffff' : p.type === 'lava' ? '#ff3000' : '#000000', emissiveIntensity: tx.lights ? 0.9 : p.type === 'lava' ? 0.5 : 0 }));
+        const g = new THREE.Group(), tx = texCache.get(p.id), hasClouds = ['terran', 'ocean', 'jungle', 'ice'].includes(p.type);
+        const flat = new THREE.Color().setRGB(...palAt(PAL[p.type] || PAL.barren, 0.5).map(v => v / 255), THREE.SRGBColorSpace);
+        const mat = new THREE.MeshStandardMaterial({
+          map: tx?.map || BLANK.white, bumpMap: tx?.map || BLANK.black, bumpScale: 1.5, color: tx ? '#ffffff' : flat, roughness: p.type === 'ocean' ? 0.55 : 0.9, metalness: 0, envMapIntensity: 0.05,
+          emissiveMap: p.inhabited ? tx?.lights || BLANK.black : null, emissive: p.inhabited ? '#ffffff' : p.type === 'lava' ? '#ff3000' : '#000000', emissiveIntensity: p.inhabited ? 0.9 : p.type === 'lava' ? 0.5 : 0,
+        });
+        const m = new THREE.Mesh(GEO.sphere64, mat); m.scale.setScalar(p.radius);
         m.rotation.z = 0.35 * (p.tint - 0.5); g.add(m); g.userData.spin = m;
-        if (tx.clouds) { const cl = new THREE.Mesh(new THREE.SphereGeometry(p.radius * 1.015, 64, 32), new THREE.MeshStandardMaterial({ map: tx.clouds, transparent: true, depthWrite: false, roughness: 1, envMapIntensity: 0 })); g.add(cl); g.userData.clouds = cl; }
+        let cloudMat = null;
+        if (hasClouds) { cloudMat = new THREE.MeshStandardMaterial({ map: tx?.clouds || BLANK.clear, transparent: true, depthWrite: false, roughness: 1, envMapIntensity: 0 }); const cl = new THREE.Mesh(GEO.sphere64, cloudMat); cl.scale.setScalar(p.radius * 1.015); g.add(cl); g.userData.clouds = cl; }
         if (ATMO[p.type]) g.add(atmosphere(ATMO[p.type], p.radius));
         if (p.rings) {
           const rt = canvasTex(256, 8, (x, W) => { for (let i = 0; i < W; i++) { const v = 0.4 + 0.6 * Math.abs(Math.sin(i * 0.37) * Math.sin(i * 0.11)); x.fillStyle = `rgba(220,195,160,${v * (i > 20 && i < 240 ? 0.8 : 0)})`; x.fillRect(i, 0, 1, 8); } });
+          rt.userData.own = true;
           const rg = new THREE.RingGeometry(p.radius * 1.4, p.radius * 2.4, 96, 1), uv = rg.attributes.uv, pos = rg.attributes.position, v3 = new THREE.Vector3();
           for (let k = 0; k < uv.count; k++) { v3.fromBufferAttribute(pos, k); uv.setXY(k, (v3.length() - p.radius * 1.4) / p.radius, 0.5); }
           const ring = new THREE.Mesh(rg, new THREE.MeshStandardMaterial({ map: rt, transparent: true, side: THREE.DoubleSide, roughness: 1, depthWrite: false })); ring.rotation.x = -Math.PI / 2 + 0.35; g.add(ring);
         }
-        this.world.add(g); this.bodies.set(p.id, { obj: g, x: p.x, z: p.z, p });
+        this.world.add(g); this.bodies.set(p.id, { obj: g, x: p.x, y: p.y, z: p.z, p, src: p, mat, cloudMat });
+        if (tx) { texCache.delete(p.id); texCache.set(p.id, tx); } else texWanted.set(p.id, p);
       }
-      if (s.base) { want.add(s.base.id); if (!this.bodies.has(s.base.id)) { const g = buildBase(s.base); this.world.add(g); this.bodies.set(s.base.id, { obj: g, x: s.base.x, z: s.base.z, base: s.base }); } }
+      if (s.base) { want.add(s.base.id); if (!this.bodies.has(s.base.id)) { const g = buildBase(s.base); this.world.add(g); this.bodies.set(s.base.id, { obj: g, x: s.base.x, y: s.base.y, z: s.base.z, base: s.base, src: s.base }); } }
     }
-    for (const [id, b] of this.bodies) if (!want.has(id)) { this.world.remove(b.obj); this.bodies.delete(id); }
+    for (const [id, b] of this.bodies) if (!want.has(id)) { this.world.remove(b.obj); disposeTree(b.obj); this.bodies.delete(id); texWanted.delete(id); }
+    // keep a few dozen recent planets' maps for coming back; free the rest
+    for (const [id, tx] of texCache) { if (texCache.size <= 40) break; if (this.bodies.has(id)) continue; for (const t of Object.values(tx)) t?.dispose(); texCache.delete(id); }
+  }
+  // Hand the nearest waiting planets to idle workers. Skipped at high warp: those systems are gone before the maps would be.
+  pumpTextures(fast) {
+    if (fast || !texWanted.size) return;
+    for (const w of texWorkers(d => this.planetReady(d))) {
+      if (w.job) continue;
+      let best = null, bd = Infinity;
+      for (const [id, p] of texWanted) { if (texBusy.has(id)) continue; const d = Math.hypot(p.x - this.origin.x, p.z - this.origin.z); if (d < bd) { bd = d; best = p; } }
+      if (!best) return;
+      texBusy.add(best.id); w.job = best.id;
+      w.postMessage({ id: best.id, seed: best.seed, type: best.type, tint: best.tint, inhabited: best.inhabited, pal: PAL[best.type] || PAL.barren, W: 512, H: 256 });
+    }
+  }
+  planetReady({ id, W, H, map, clouds, lights }) {
+    texBusy.delete(id); texWanted.delete(id);
+    const tx = { map: texFromPixels(map, W, H), clouds: texFromPixels(clouds, W, H), lights: texFromPixels(lights, W, H) };
+    texCache.set(id, tx);
+    const b = this.bodies.get(id); if (!b) return;
+    b.mat.map = b.mat.bumpMap = tx.map; b.mat.color.set('#ffffff');
+    if (tx.lights) b.mat.emissiveMap = tx.lights;
+    if (b.cloudMat && tx.clouds) b.cloudMat.map = tx.clouds;
+  }
+  // Compile every shader the game will need up front (ships of each faction, beams, blasts, planets),
+  // so the first fight or the first new system doesn't stall while the driver builds programs.
+  warm() {
+    const g = new THREE.Group(), add = o => { g.add(o); return o; };
+    for (const f of Object.keys(FACTIONS)) add(cloneShip(f, FACTIONS[f].classes[1], 2));
+    add(glowSprite('#fff', 10)); add(sprite(fireTex, '#fff', 10));
+    add(new THREE.Mesh(GEO.beam, new THREE.MeshBasicMaterial({ transparent: true, blending: THREE.AdditiveBlending, depthWrite: false })));
+    add(new THREE.Mesh(GEO.ring, new THREE.MeshBasicMaterial({ transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })));
+    add(new THREE.Mesh(GEO.box, new THREE.MeshStandardMaterial({ color: '#555', emissive: '#ff6a20', emissiveIntensity: 2, metalness: 0.6, roughness: 0.5 })));
+    add(new THREE.Mesh(GEO.loot, new THREE.MeshStandardMaterial({ color: '#ffcf5a', emissive: '#ffb020', emissiveIntensity: 2.5, metalness: 0.8, roughness: 0.3 })));
+    add(new THREE.Points(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(3), 3)), new THREE.PointsMaterial({ size: 5, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, map: glowTex })));
+    add(new THREE.Mesh(GEO.sphere32, shieldMaterial('#fff'))); add(new THREE.Mesh(GEO.sphere48, starMaterial('#fff'))); add(atmosphere('#fff', 1));
+    add(new THREE.LineLoop(GEO.circle, orbitLineMat));
+    for (const lit of [true, false]) add(new THREE.Mesh(GEO.sphere64, new THREE.MeshStandardMaterial({ map: BLANK.white, bumpMap: BLANK.black, emissiveMap: lit ? BLANK.black : null, emissive: '#fff' })));
+    add(new THREE.Mesh(GEO.sphere64, new THREE.MeshStandardMaterial({ map: BLANK.clear, transparent: true, depthWrite: false })));
+    add(new THREE.Mesh(GEO.box, new THREE.MeshStandardMaterial({ map: BLANK.clear, transparent: true, side: THREE.DoubleSide, depthWrite: false })));
+    add(buildBase({ faction: 'accord' }));
+    g.position.set(0, 0, -300); this.scene.add(g);
+    // programs differ depending on whether we draw into the bloom buffer or straight to the screen
+    const prev = this.r.getRenderTarget(); this.r.setRenderTarget(this.post ? this.composer.readBuffer : null);
+    const done = () => { this.scene.remove(g); disposeTree(g); };
+    try { this.r.compileAsync(this.scene, this.cam).then(done, done); } catch (e) { done(); }
+    this.r.setRenderTarget(prev);
   }
   shipObj(e) {
     let o = this.shipObjs.get(e.id);
@@ -407,7 +487,7 @@ export class Renderer {
     const hp = model.userData.hp, col = FACTIONS[e.faction]?.color || '#fff', hot = e.faction === 'khoss' || e.faction === 'corsair';
     const engines = hp.engines.map(([x, y, z, s]) => { const sp = glowSprite(hot ? '#ff9a50' : '#8fdcff', s * k, 0.9); sp.position.set(x * k, y * k, z * k); g.add(sp); return sp; });
     const lights = hp.lights.map(l => { const sp = glowSprite(l.color, l.size * k, 1); sp.position.set(l.pos[0] * k, l.pos[1] * k, l.pos[2] * k); sp.userData = l; g.add(sp); return sp; });
-    const shMat = shieldMaterial(col), sh = new THREE.Mesh(new THREE.SphereGeometry(k * 0.85, 32, 16), shMat); sh.scale.set(1, 0.55, 1.25); g.add(sh);
+    const shMat = shieldMaterial(col), sh = new THREE.Mesh(GEO.sphere32, shMat); sh.scale.set(k * 0.85, k * 0.85 * 0.55, k * 0.85 * 1.25); g.add(sh);
     const trails = hp.trails.map(t => this.makeTrail(new THREE.Vector3(t[0] * k, t[1] * k, t[2] * k), hot ? '#ff8a40' : e.faction === 'hollow' ? '#3dffb0' : '#6fcfff', e.size * 0.1));
     o = { g, model, engines, lights, shMat, flash: 0, trails, k }; this.shipObjs.set(e.id, o); this.shipLayer.add(g);
     return o;
@@ -421,7 +501,7 @@ export class Renderer {
     return { mesh, offset, hist: [], width, N, t: 0 };
   }
   updateTrail(tr, obj, speed, warp, dt) {
-    const wp = tr.offset.clone().applyMatrix4(obj.matrixWorld), wx = wp.x + this.origin.x, wz = wp.z + this.origin.z, wy = wp.y;
+    const wp = tr.offset.clone().applyMatrix4(obj.matrixWorld), wx = wp.x + this.origin.x, wz = wp.z + this.origin.z, wy = wp.y + this.origin.y;
     tr.t += dt;
     if (speed > 2500 || warp) tr.hist.length = 0;
     else if (tr.t > 0.05 || !tr.hist.length) { tr.t = 0; tr.hist.unshift([wx, wy, wz]); if (tr.hist.length > tr.N) tr.hist.pop(); }
@@ -431,22 +511,22 @@ export class Renderer {
       const h = tr.hist[Math.min(i, n - 1)] || [wx, wy, wz], h2 = tr.hist[Math.min(i + 1, n - 1)] || h;
       let dx = h[0] - h2[0], dz = h[2] - h2[2]; const L = Math.hypot(dx, dz) || 1; dx /= L; dz /= L;
       const w = tr.width * (1 - i / tr.N) * Math.min(1, speed / 120), X = h[0] - this.origin.x, Z = h[2] - this.origin.z;
-      pos.set([X - dz * w, h[1], Z + dx * w, X + dz * w, h[1], Z - dx * w], i * 6);
+      const Y = h[1] - this.origin.y; pos.set([X - dz * w, Y, Z + dx * w, X + dz * w, Y, Z - dx * w], i * 6);
     }
     tr.mesh.geometry.attributes.position.needsUpdate = true;
     tr.mesh.visible = n > 1;
   }
-  P(x, z, y = 0) { return new THREE.Vector3(x - this.origin.x, y, z - this.origin.z); }
+  P(x, z, y = 0) { return new THREE.Vector3(x - this.origin.x, y - this.origin.y, z - this.origin.z); } // world -> view, y is absolute
   effect(ev, ents, bodyPos, myId) {
-    const posOf = id => { const e = ents.get(id); if (e) return this.P(e.rx, e.rz); const b = bodyPos(id); return b ? this.P(b.x, b.z, 80) : null; };
+    const posOf = id => { const e = ents.get(id); if (e) return this.P(e.rx, e.rz, e.ry); const b = bodyPos(id); return b ? this.P(b.x, b.z, (b.y || 0) + 80) : null; };
     if (ev.e === 'phaser') {
       const col = new THREE.Color(FACTIONS[ev.f]?.color || '#f84');
-      const mk = (r, c, o) => new THREE.Mesh(new THREE.CylinderGeometry(r, r, 1, 8, 1, true), new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: o, blending: THREE.AdditiveBlending, depthWrite: false }));
+      const mk = (r, c, o) => { const m = new THREE.Mesh(GEO.beam, new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: o, blending: THREE.AdditiveBlending, depthWrite: false })); m.scale.set(r, 1, r); return m; };
       const beam = mk(7, col.clone().multiplyScalar(2), 0.6), core = mk(2.2, new THREE.Color(3, 3, 3), 1);
       const grp = new THREE.Group(); grp.add(beam, core); const hit = glowSprite(col, 180, 1), muzzle = glowSprite('#ffffff', 80, 1); this.fx.add(grp, hit, muzzle);
       this.effects.push({ t: 0, life: 0.45, objs: [grp, hit, muzzle], upd: (k, t) => {
         const a = posOf(ev.a); let b = posOf(ev.b); grp.visible = hit.visible = muzzle.visible = !!(a && b); if (!a || !b) return;
-        const sh = ents.get(ev.a); if (sh) a.add(new THREE.Vector3(Math.sin(sh.rh), 0, -Math.cos(sh.rh)).multiplyScalar(sh.size * 0.9));
+        const sh = ents.get(ev.a); if (sh) a.add(new THREE.Vector3(Math.sin(sh.rh) * Math.cos(sh.rp), Math.sin(sh.rp), -Math.cos(sh.rh) * Math.cos(sh.rp)).multiplyScalar(sh.size * 0.9));
         if (ev.miss) b = b.clone().add(new THREE.Vector3(Math.sin(t * 50) * 200, 30, Math.cos(t * 43) * 200));
         const d = b.clone().sub(a), L = d.length();
         grp.position.copy(a).addScaledVector(d, 0.5); grp.scale.set(1 + Math.sin(t * 90) * 0.25, L, 1 + Math.cos(t * 70) * 0.25);
@@ -456,35 +536,35 @@ export class Renderer {
       } });
     } else if (ev.e === 'hit') {
       const o = this.shipObjs.get(ev.id), e = ents.get(ev.id);
-      if (o && ev.s) { o.flash = 1; if (ev.fx != null && e && Math.hypot(ev.fx - e.rx, ev.fz - e.rz) > 1) o.shMat.uniforms.hit.value.set(ev.fx - e.rx, 0, ev.fz - e.rz).normalize(); }
-      if (!ev.s) { this.spark(ev.x, ev.z, '#ffb060', 90); this.debris(ev.x, ev.z, 6, 30); }
+      if (o && ev.s) { o.flash = 1; if (ev.fx != null && e) { const hv = new THREE.Vector3(ev.fx - e.rx, (ev.fy ?? e.ry) - e.ry, ev.fz - e.rz); if (hv.length() > 1) o.shMat.uniforms.hit.value.copy(hv.normalize()); } }
+      if (!ev.s) { this.spark(ev.x, ev.y, ev.z, '#ffb060', 90); this.debris(ev.x, ev.y, ev.z, 6, 30); }
       if (ev.id === myId) this.shake = Math.max(this.shake, ev.s ? 0.35 : 0.8);
-    } else if (ev.e === 'boom') this.explosion(ev.x, ev.z, ev.size || 50);
-    else if (ev.e === 'tboom') { this.spark(ev.x, ev.z, '#ff9050', 260); this.flashAt(ev.x, ev.z, 3, 0.25); }
-    else if (ev.e === 'loot') this.spark(ev.x, ev.z, '#ffd86a', 300);
+    } else if (ev.e === 'boom') this.explosion(ev.x, ev.y, ev.z, ev.size || 50);
+    else if (ev.e === 'tboom') { this.spark(ev.x, ev.y, ev.z, '#ff9050', 260); this.flashAt(ev.x, ev.y, ev.z, 3, 0.25); }
+    else if (ev.e === 'loot') this.spark(ev.x, ev.y, ev.z, '#ffd86a', 300);
   }
-  flashAt(x, z, intensity, life) { this.flash.position.copy(this.P(x, z, 100)); this.flashMax = intensity * 60000; this.flashLife = life; this.flashLife0 = life; }
-  spark(x, z, color, size) {
+  flashAt(x, y = 0, z, intensity, life) { this.flash.position.copy(this.P(x, z, y + 100)); this.flashMax = intensity * 60000; this.flashLife = life; this.flashLife0 = life; }
+  spark(x, y = 0, z, color, size) {
     const s = glowSprite(color, size); this.fx.add(s);
-    this.effects.push({ t: 0, life: 0.5, objs: [s], upd: k => { s.position.copy(this.P(x, z, 10)); s.scale.setScalar(size * (1 + k * 2)); s.material.opacity = 1 - k; } });
+    this.effects.push({ t: 0, life: 0.5, objs: [s], upd: k => { s.position.copy(this.P(x, z, y + 10)); s.scale.setScalar(size * (1 + k * 2)); s.material.opacity = 1 - k; } });
   }
-  debris(x, z, n, size) {
-    const geo = new THREE.BoxGeometry(1, 1, 1), mat = new THREE.MeshStandardMaterial({ color: '#555', emissive: '#ff6a20', emissiveIntensity: 2, metalness: 0.6, roughness: 0.5 }), parts = [];
+  debris(x, y = 0, z, n, size) {
+    const geo = GEO.box, mat = new THREE.MeshStandardMaterial({ color: '#555', emissive: '#ff6a20', emissiveIntensity: 2, metalness: 0.6, roughness: 0.5 }), parts = [];
     for (let i = 0; i < n; i++) { const m = new THREE.Mesh(geo, mat); m.scale.set(size * (0.3 + Math.random()), size * (0.2 + Math.random() * 0.5), size * (0.3 + Math.random())); parts.push({ m, v: new THREE.Vector3(Math.random() - 0.5, (Math.random() - 0.5) * 0.5, Math.random() - 0.5).normalize().multiplyScalar(size * (4 + Math.random() * 10)), s: new THREE.Vector3(Math.random(), Math.random(), Math.random()).multiplyScalar(6) }); this.fx.add(m); }
-    this.effects.push({ t: 0, life: 2.2, objs: parts.map(p => p.m), upd: (k, t) => { for (const p of parts) { p.m.position.copy(this.P(x, z)).addScaledVector(p.v, t); p.m.rotation.set(p.s.x * t, p.s.y * t, p.s.z * t); } mat.emissiveIntensity = 2 * (1 - k); } });
+    this.effects.push({ t: 0, life: 2.2, objs: parts.map(p => p.m), upd: (k, t) => { for (const p of parts) { p.m.position.copy(this.P(x, z, y)).addScaledVector(p.v, t); p.m.rotation.set(p.s.x * t, p.s.y * t, p.s.z * t); } mat.emissiveIntensity = 2 * (1 - k); } });
   }
-  explosion(x, z, size) {
+  explosion(x, y = 0, z, size) {
     const N = 160, pos = new Float32Array(N * 3), vel = [];
-    for (let i = 0; i < N; i++) vel.push(new THREE.Vector3(Math.random() - 0.5, (Math.random() - 0.5) * 0.6, Math.random() - 0.5).normalize().multiplyScalar(size * (2 + Math.random() * 9)));
+    for (let i = 0; i < N; i++) vel.push(new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize().multiplyScalar(size * (2 + Math.random() * 9)));
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     const pts = new THREE.Points(g, new THREE.PointsMaterial({ color: '#ffd0a0', size: size * 0.3, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, map: glowTex }));
     const fires = [0, 1, 2, 3].map(i => { const s = sprite(fireTex, i ? '#ff8a30' : '#fff0c0', size * 3, 1); s.material.rotation = Math.random() * 6; s.position.set((Math.random() - 0.5) * size, 0, (Math.random() - 0.5) * size); return s; });
     const flash = glowSprite('#ffffff', size * 9);
-    const ring = new THREE.Mesh(new THREE.RingGeometry(0.8, 1, 64), new THREE.MeshBasicMaterial({ color: '#ffb070', transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })); ring.rotation.x = -Math.PI / 2;
+    const ring = new THREE.Mesh(GEO.ring, new THREE.MeshBasicMaterial({ color: '#ffb070', transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })); ring.rotation.x = -Math.PI / 2;
     const grp = new THREE.Group(); grp.add(pts, flash, ring, ...fires); this.fx.add(grp);
-    this.debris(x, z, 14, size * 0.25); this.flashAt(x, z, 1 + size / 40, 0.8);
+    this.debris(x, y, z, 14, size * 0.25); this.flashAt(x, y, z, 1 + size / 40, 0.8);
     this.effects.push({ t: 0, life: 2.4, objs: [grp], upd: (k, t) => {
-      grp.position.copy(this.P(x, z));
+      grp.position.copy(this.P(x, z, y));
       const d = 1 - Math.exp(-t * 2); for (let i = 0; i < N; i++) { pos[i * 3] = vel[i].x * d; pos[i * 3 + 1] = vel[i].y * d; pos[i * 3 + 2] = vel[i].z * d; }
       g.attributes.position.needsUpdate = true; pts.material.opacity = 1 - k;
       fires.forEach((f, i) => { f.scale.setScalar(size * (2.5 + k * (6 + i * 2))); f.material.opacity = Math.max(0, 1 - k * (1.2 + i * 0.1)); f.material.rotation += 0.01; });
@@ -494,9 +574,12 @@ export class Renderer {
   }
   render(dt, ents, me, torps, targetId, loot) {
     this.time += dt; const now = this.time;
-    if (me) { this.origin.x = me.rx; this.origin.z = me.rz; this.syncBodies(me.rx, me.rz); }
+    if (!this.warmed) { this.warmed = true; this.warm(); }
+    if (me) { this.origin.x = me.rx; this.origin.y = me.ry; this.origin.z = me.rz; this.syncBodies(me.rx, me.rz); }
+    this.pumpTextures(me && me.speed > 4000);
     for (const b of this.bodies.values()) {
-      b.obj.position.set(b.x - this.origin.x, 0, b.z - this.origin.z);
+      if (b.src) { b.x = b.src.x; b.y = b.src.y; b.z = b.src.z; } // planets and stations are on the move
+      b.obj.position.set(b.x - this.origin.x, b.y - this.origin.y, b.z - this.origin.z);
       const u = b.obj.userData;
       if (u.spin) u.spin.rotation.y += dt * (b.base ? 0.05 : 0.012);
       if (u.clouds) u.clouds.rotation.y += dt * 0.02;
@@ -505,7 +588,7 @@ export class Renderer {
       if (u.lights) u.lights.forEach((l, i) => l.material.opacity = 0.35 + 0.65 * (Math.sin(now * 4 - i * 0.6) > 0.3 ? 1 : 0));
     }
     const [sx, sy] = sectorOf(this.origin.x, this.origin.z), st = this.gal.sector(sx, sy).star;
-    if (st) { this.sun.position.set(st.x - this.origin.x, 600, st.z - this.origin.z); this.sun.color.set(st.color).lerp(new THREE.Color('#fff'), 0.5); } else this.sun.position.set(1, 1, 1);
+    if (st) { this.sun.position.set(st.x - this.origin.x, st.y - this.origin.y + 600, st.z - this.origin.z); this.sun.color.set(st.color).lerp(new THREE.Color('#fff'), 0.5); } else this.sun.position.set(1, 1, 1);
     this.sun.target.position.set(0, 0, 0);
     if (this.flashLife > 0) { this.flashLife -= dt; this.flash.intensity = Math.max(0, this.flashMax * this.flashLife / this.flashLife0); } else this.flash.intensity = 0;
     // ships
@@ -513,8 +596,8 @@ export class Renderer {
     for (const e of ents.values()) {
       seen.add(e.id);
       const o = this.shipObj(e);
-      o.g.position.set(e.rx - this.origin.x, 0, e.rz - this.origin.z);
-      o.g.rotation.y = -e.rh;
+      o.g.position.set(e.rx - this.origin.x, e.ry - this.origin.y, e.rz - this.origin.z);
+      o.g.rotation.set(e.rp || 0, -e.rh, 0, 'YXZ'); // yaw, then pitch the nose
       o.model.rotation.z = Math.max(-0.6, Math.min(0.6, e.bank || 0));
       if (e.faction === 'hollow') o.model.rotation.x += dt * 0.5;
       if (o.model.userData.halo) o.model.userData.halo.rotation.z += dt * (0.6 + e.speed / 150);
@@ -528,40 +611,42 @@ export class Renderer {
       const ownChase = e === me && (this.view === 'chase' || this.view === 'rear' || this.view === 'target'); // own wake would streak past the camera
       for (const tr of o.trails) { this.updateTrail(tr, o.g, e.speed, e.warp, dt); if (!o.g.visible || ownChase) tr.mesh.visible = false; }
     }
-    for (const [id, o] of this.shipObjs) if (!seen.has(id)) { this.shipLayer.remove(o.g); for (const tr of o.trails) { this.fx.remove(tr.mesh); tr.mesh.geometry.dispose(); } this.shipObjs.delete(id); }
+    for (const [id, o] of this.shipObjs) if (!seen.has(id)) { this.shipLayer.remove(o.g); disposeTree(o.g); for (const tr of o.trails) { this.fx.remove(tr.mesh); disposeTree(tr.mesh); } this.shipObjs.delete(id); }
     // torpedoes with short tails
     const ts = new Set(), probe = new THREE.Object3D();
     for (const t of torps) {
       ts.add(t.id); let o = this.torpObjs.get(t.id);
       if (!o) { const col = FACTIONS[t.f]?.color || '#f80'; o = { s: glowSprite(col, 110), core: glowSprite('#ffffff', 45), tail: this.makeTrail(new THREE.Vector3(), col, 10) }; this.fx.add(o.s, o.core); this.torpObjs.set(t.id, o); }
-      const p = this.P(t.rx, t.rz); o.s.position.copy(p); o.core.position.copy(p);
+      const p = this.P(t.rx, t.rz, t.ry); o.s.position.copy(p); o.core.position.copy(p);
       o.s.scale.setScalar(100 + Math.sin(now * 35 + t.id) * 30); o.s.material.rotation = now * 6;
       probe.position.copy(p); probe.updateMatrixWorld(); this.updateTrail(o.tail, probe, 1300, 0, dt);
     }
-    for (const [id, o] of this.torpObjs) if (!ts.has(id)) { this.fx.remove(o.s, o.core, o.tail.mesh); o.tail.mesh.geometry.dispose(); this.torpObjs.delete(id); }
+    for (const [id, o] of this.torpObjs) if (!ts.has(id)) { this.fx.remove(o.s, o.core, o.tail.mesh); for (const x of [o.s, o.core, o.tail.mesh]) disposeTree(x); this.torpObjs.delete(id); }
     // salvage pods
     const ls = new Set();
-    for (const [id, x, z] of loot || []) {
+    for (const [id, x, z, y = 0, amt] of loot || []) {
       ls.add(id); let o = this.lootObjs.get(id);
-      if (!o) { o = new THREE.Group(); o.add(new THREE.Mesh(new THREE.OctahedronGeometry(14, 0), new THREE.MeshStandardMaterial({ color: '#ffcf5a', emissive: '#ffb020', emissiveIntensity: 2.5, metalness: 0.8, roughness: 0.3 }))); o.add(glowSprite('#ffc84a', 110, 0.8)); this.fx.add(o); this.lootObjs.set(id, o); }
-      o.position.copy(this.P(x, z, 10 + Math.sin(now * 2 + id) * 8)); o.children[0].rotation.y = now * 1.5; o.children[0].rotation.x = now * 0.7;
+      if (!o) { o = new THREE.Group(); o.add(new THREE.Mesh(GEO.loot, new THREE.MeshStandardMaterial({ color: '#ffcf5a', emissive: '#ffb020', emissiveIntensity: 2.5, metalness: 0.8, roughness: 0.3 }))); o.add(glowSprite('#ffc84a', 110, 0.8)); if (amt) o.scale.setScalar(2.4); /* a wreck's credits: bigger, easier to spot */ this.fx.add(o); this.lootObjs.set(id, o); }
+      o.position.copy(this.P(x, z, y + 10 + Math.sin(now * 2 + id) * 8)); o.children[0].rotation.y = now * 1.5; o.children[0].rotation.x = now * 0.7;
     }
-    for (const [id, o] of this.lootObjs) if (!ls.has(id)) { this.fx.remove(o); this.lootObjs.delete(id); }
-    this.effects = this.effects.filter(f => { f.t += dt; const k = Math.min(1, f.t / f.life); f.upd(k, f.t); if (k >= 1) { for (const o of f.objs) this.fx.remove(o); return false; } return true; });
-    // camera
-    const size = me ? me.size : 50, h = me ? me.rh : 0, tgt = targetId && ents.get(targetId);
-    let camPos, look;
-    if (this.view === 'tactical') { const d = 6000 * this.zoom; camPos = new THREE.Vector3(0, d, d * 0.02); look = new THREE.Vector3(); }
+    for (const [id, o] of this.lootObjs) if (!ls.has(id)) { this.fx.remove(o); disposeTree(o); this.lootObjs.delete(id); }
+    this.effects = this.effects.filter(f => { f.t += dt; const k = Math.min(1, f.t / f.life); f.upd(k, f.t); if (k >= 1) { for (const o of f.objs) { this.fx.remove(o); disposeTree(o); } return false; } return true; });
+    // camera: chase views ride with the ship's full attitude, so climbing and diving tilt the view
+    const size = me ? me.size : 50, h = me ? me.rh : 0, pch = me ? me.rp || 0 : 0, tgt = targetId && ents.get(targetId);
+    const qShip = new THREE.Quaternion().setFromEuler(new THREE.Euler(pch, -h, 0, 'YXZ'));
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(qShip), upV = new THREE.Vector3(0, 1, 0).applyQuaternion(qShip);
+    let camPos, look, camUp = upV;
+    if (this.view === 'tactical') { const d = 6000 * this.zoom; camPos = new THREE.Vector3(0, d, d * 0.02); look = new THREE.Vector3(); camUp = new THREE.Vector3(0, 1, 0); }
     else if (this.view === 'target' && tgt) {
-      const dx = tgt.rx - this.origin.x, dz = tgt.rz - this.origin.z, a = Math.atan2(dx, -dz), d = size * 7 * this.zoom;
-      camPos = new THREE.Vector3(-Math.sin(a) * d, size * 2.2 * this.zoom, Math.cos(a) * d); look = new THREE.Vector3(dx * 0.5, 0, dz * 0.5);
+      const v = this.P(tgt.rx, tgt.rz, tgt.ry), L = v.length() || 1, dir = v.clone().divideScalar(L), d = size * 7 * this.zoom;
+      camPos = dir.clone().multiplyScalar(-d).addScaledVector(upV, size * 2.2 * this.zoom); look = dir.multiplyScalar(L * 0.5);
     } else {
-      const cine = this.view === 'cinematic', a = h + this.yaw + (this.view === 'rear' ? Math.PI : 0) + (cine ? Math.sin(now * 0.1) * 0.8 + 0.6 : 0), d = size * 7.5 * this.zoom * (cine ? 1.6 : 1), pitch = cine ? 0.12 : this.pitch;
-      camPos = new THREE.Vector3(-Math.sin(a) * d * Math.cos(pitch), d * Math.sin(pitch) + size * 0.8, Math.cos(a) * d * Math.cos(pitch));
-      look = new THREE.Vector3(Math.sin(h) * size * 2.5, size * 0.3, -Math.cos(h) * size * 2.5);
-      if (this.view === 'rear') look.set(0, 0, 0);
+      const cine = this.view === 'cinematic', a = this.yaw + (this.view === 'rear' ? Math.PI : 0) + (cine ? Math.sin(now * 0.1) * 0.8 + 0.6 : 0), d = size * 7.5 * this.zoom * (cine ? 1.6 : 1), pitch = cine ? 0.12 : this.pitch;
+      camPos = new THREE.Vector3(-Math.sin(a) * d * Math.cos(pitch), d * Math.sin(pitch) + size * 0.8, Math.cos(a) * d * Math.cos(pitch)).applyQuaternion(qShip);
+      look = this.view === 'rear' ? new THREE.Vector3() : fwd.clone().multiplyScalar(size * 2.5).addScaledVector(upV, size * 0.3);
     }
     this.cam.position.lerp(camPos, Math.min(1, dt * 5));
+    this.cam.up.lerp(camUp, Math.min(1, dt * 5)).normalize();
     if (this.shake > 0) { this.cam.position.x += (Math.random() - 0.5) * this.shake * size * 0.5; this.cam.position.y += (Math.random() - 0.5) * this.shake * size * 0.5; this.shake = Math.max(0, this.shake - dt * 1.8); }
     this.cam.lookAt(look);
     const warpK = me ? Math.min(1, Math.max(0, (me.speed - 1200) / 12000)) : 0;
@@ -569,12 +654,16 @@ export class Renderer {
     this.sky.position.copy(this.cam.position);
     this.streaks.material.opacity = warpK;
     if (warpK > 0) {
-      const pa = this.streaks.geometry.attributes.position.array, fx = Math.sin(h), fz = -Math.cos(h), rx = Math.cos(h), rz = Math.sin(h), len = 300 + warpK * 2400, mv = me.speed * dt * 0.12;
-      this.streakData.forEach((s, i) => { s.z += mv; if (s.z > 4000) s.z -= 8000; const bx = rx * s.x - fx * s.z, bz = rz * s.x - fz * s.z; pa.set([bx, s.y, bz, bx - fx * len, s.y, bz - fz * len], i * 6); });
+      const pa = this.streaks.geometry.attributes.position.array, right = new THREE.Vector3(1, 0, 0).applyQuaternion(qShip), len = 300 + warpK * 2400, mv = me.speed * dt * 0.12;
+      this.streakData.forEach((s, i) => {
+        s.z += mv; if (s.z > 4000) s.z -= 8000;
+        const bx = right.x * s.x + upV.x * s.y - fwd.x * s.z, by = right.y * s.x + upV.y * s.y - fwd.y * s.z, bz = right.z * s.x + upV.z * s.y - fwd.z * s.z;
+        pa.set([bx, by, bz, bx - fwd.x * len, by - fwd.y * len, bz - fwd.z * len], i * 6);
+      });
       this.streaks.geometry.attributes.position.needsUpdate = true;
     }
-    const dp = this.dust.geometry.attributes.position.array, B = this.dustB, ox = this.origin.x, oz = this.origin.z;
-    for (let i = 0; i < dp.length; i += 3) { dp[i] = ((((this.dustW[i] - ox) % B) + B) % B) - B / 2; dp[i + 1] = this.dustW[i + 1] - B / 2; dp[i + 2] = ((((this.dustW[i + 2] - oz) % B) + B) % B) - B / 2; }
+    const dp = this.dust.geometry.attributes.position.array, B = this.dustB, ox = this.origin.x, oy = this.origin.y, oz = this.origin.z, wrap = (v, o) => ((((v - o) % B) + B) % B) - B / 2;
+    for (let i = 0; i < dp.length; i += 3) { dp[i] = wrap(this.dustW[i], ox); dp[i + 1] = wrap(this.dustW[i + 1], oy); dp[i + 2] = wrap(this.dustW[i + 2], oz); }
     this.dust.geometry.attributes.position.needsUpdate = true;
     this.dust.material.opacity = 0.5 * (1 - warpK);
     if (this.post) this.composer.render(dt); else this.r.render(this.scene, this.cam);

@@ -76,6 +76,7 @@ body.redalert .console, body.redalert .card { box-shadow: inset 0 0 0 1px #ff3c2
 #top .spacer { flex: 1; }
 #top .alert.red { background: #4a0d0d; color: #ffb0a8; border-color: var(--coral); animation: pulse 1s infinite; }
 #top .alert.yellow { background: #3a2d05; color: var(--amber); }
+#top .alert.safe:not(.red) { color: var(--green); border-color: var(--green); }
 @keyframes pulse { 50% { background: #8a1a1a; } }
 
 aside { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
@@ -195,3 +196,29 @@ body.redalert .frame .c { border-color: #ff5a4a99; }
 .key.mic span { white-space: nowrap; font-size: 12px; }
 #shieldGauge { width: 84px; }
 .tacbtns .btnrow { flex-wrap: nowrap; } .tacbtns .key { white-space: nowrap; flex: 1 1 auto; padding: 5px 7px !important; font-size: 12px !important; } #shieldGauge { width: 72px !important; }
+
+/* multiplayer: Wayfarers menu, incoming message and team-offer cards */
+#mp { left: 14px; top: 52px; width: min(700px, 94%); max-height: 86%; overflow-y: auto; border-left: 4px solid var(--lilac); box-shadow: 0 0 30px #b89cff22; }
+#mp .tabs { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
+#mp h4 { font-family: 'Oxanium'; font-size: 12px; letter-spacing: 2.5px; color: var(--lilac); text-transform: uppercase; margin: 14px 0 6px; }
+#mp .boards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+#mp .board { background: #07101c99; border-top: 2px solid var(--c, var(--amber)); padding: 6px 8px; }
+#mp .board ol { margin: 0; padding-left: 20px; font-size: 14px; }
+#mp .board li { padding: 2px 0; } #mp .board li b { float: right; font-family: 'Oxanium'; color: var(--c, var(--amber)); font-weight: 600; }
+#mp .board li.me { color: #fff; } #mp .on { color: var(--green); font-size: 10px; margin-left: 4px; }
+#mp .prow { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); }
+#mp .prow .who b { color: var(--text); } #mp .prow .who .sub { font-size: 13px; }
+#mp .prow .acts { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+#mp .tagm { color: var(--green); font-family: 'Oxanium'; font-size: 11px; letter-spacing: 1px; margin-left: 6px; }
+#mp .compose { display: grid; grid-template-columns: 170px 1fr auto; gap: 6px; }
+#mp .msg { padding: 7px 0; border-bottom: 1px solid var(--line); } #mp .msg .txt { margin: 3px 0 5px; }
+#mp .empty { color: var(--dim); font-size: 14px; padding: 4px 0; }
+.badge { background: var(--coral); color: #fff; border-radius: 8px; padding: 0 5px; font-size: 11px; margin-left: 4px; }
+#notes { position: absolute; right: 14px; bottom: 14px; width: min(340px, 60%); display: flex; flex-direction: column; gap: 8px; z-index: 6; pointer-events: none; }
+.note { pointer-events: auto; background: linear-gradient(180deg, #0a1628f2, #050c18f2); border: 1px solid var(--line); border-left: 4px solid var(--c, var(--lilac)); padding: 8px 10px; box-shadow: 0 0 18px #0008; animation: commIn .3s ease-out; }
+.note .hd { font-family: 'Oxanium'; font-size: 12px; letter-spacing: 1.5px; color: var(--c, var(--lilac)); display: flex; justify-content: space-between; gap: 8px; }
+.note .hd button { background: none; border: none; color: var(--dim); cursor: pointer; font-size: 14px; padding: 0; }
+.note .txt { margin: 5px 0 7px; font-size: 15px; } .note .acts { display: flex; gap: 5px; flex-wrap: wrap; }
+.note .timer { height: 2px; background: var(--c, var(--lilac)); margin-top: 6px; transition: width 1s linear; }
+.lbl.mate .lname { color: var(--green) !important; }
+@media (max-width: 700px) { #mp .boards { grid-template-columns: 1fr; } #mp .compose { grid-template-columns: 1fr; } }
