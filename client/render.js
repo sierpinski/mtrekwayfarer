@@ -111,7 +111,7 @@ function starMaterial(color) {
       float ns(vec3 q){ vec3 i=floor(q), f=fract(q); f=f*f*(3.-2.*f);
         return mix(mix(mix(h(i),h(i+vec3(1,0,0)),f.x),mix(h(i+vec3(0,1,0)),h(i+vec3(1,1,0)),f.x),f.y),mix(mix(h(i+vec3(0,0,1)),h(i+vec3(1,0,1)),f.x),mix(h(i+vec3(0,1,1)),h(i+vec3(1,1,1)),f.x),f.y),f.z); }
       void main(){ vec3 q=normalize(p)*6.0; float g=ns(q+t*0.15)*0.5+ns(q*2.3-t*0.2)*0.3+ns(q*5.1+t*0.3)*0.2;
-        float limb=pow(clamp(abs(dot(normalize(n),normalize(v))),0.0,1.0),0.45); vec3 col=c*(0.9+g*0.9)*(0.55+0.65*limb)+vec3(1.)*pow(g,4.)*0.6; gl_FragColor=vec4(col*1.6,1.); }`,
+        float limb=pow(clamp(abs(dot(normalize(n),normalize(v))),0.0,1.0),0.45); vec3 col=c*(0.9+g*0.9)*(0.55+0.65*limb)+vec3(1.)*pow(g,4.)*0.6; gl_FragColor=vec4(col*1.15,1.); }`,
   });
 }
 
@@ -374,9 +374,9 @@ export class Renderer {
         const g = new THREE.Group(), st = s.star, c = new THREE.Color(st.color);
         if (near) {
           const mat = starMaterial(st.color); g.add(new THREE.Mesh(new THREE.SphereGeometry(st.radius, 48, 24), mat)); g.userData.starMat = mat;
-          g.add(glowSprite(c, st.radius * 6, 0.85)); g.add(glowSprite('#ffffff', st.radius * 2.8, 0.6));
-          const fl = sprite(flareTex, c, st.radius * 14, 0.35); fl.scale.y = st.radius * 1.2; g.add(fl);
-        } else g.add(glowSprite(c, st.radius * 5, 0.8));
+          g.add(glowSprite(c, st.radius * 4, 0.45)); g.add(glowSprite('#ffffff', st.radius * 2, 0.3));
+          const fl = sprite(flareTex, c, st.radius * 8, 0.12); fl.scale.y = st.radius * 0.8; g.add(fl);
+        } else g.add(glowSprite(c, st.radius * 3.5, 0.5));
         this.world.add(g); this.bodies.set(sid, { obj: g, x: st.x, z: st.z, star: true });
       }
       if (!near) continue;
