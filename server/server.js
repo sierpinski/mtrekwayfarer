@@ -11,7 +11,7 @@ import { Game } from './game.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = +process.env.PORT || 7777;
-const DATA = path.join(ROOT, 'data');
+const DATA = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(ROOT, 'data'); // tests use DATA_DIR so real saves are never touched
 fs.mkdirSync(DATA, { recursive: true });
 
 // persistent universe seed
