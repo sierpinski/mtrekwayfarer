@@ -5,6 +5,16 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
+const ScrubShader = {
+  uniforms: { tDiffuse: { value: null } },
+  vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+  fragmentShader: `uniform sampler2D tDiffuse; varying vec2 vUv;
+    void main(){ vec4 c=texture2D(tDiffuse,vUv);
+      if (any(isnan(c)) || any(isinf(c))) c=vec4(0.,0.,0.,1.);
+      gl_FragColor=vec4(clamp(c.rgb,0.0,48.0),clamp(c.a,0.0,1.0)); }`,
+};
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { FACTIONS, sectorOf, hash3, rng, strHash } from '/shared/galaxy.js';
 
@@ -88,7 +98,7 @@ function atmosphere(color, r) {
   const m = new THREE.ShaderMaterial({
     uniforms: { c: { value: new THREE.Color(color) } }, transparent: true, blending: THREE.AdditiveBlending, side: THREE.BackSide, depthWrite: false,
     vertexShader: 'varying vec3 n; varying vec3 v; void main(){ n=normalize(normalMatrix*normal); vec4 mv=modelViewMatrix*vec4(position,1.); v=normalize(-mv.xyz); gl_Position=projectionMatrix*mv; }',
-    fragmentShader: 'uniform vec3 c; varying vec3 n; varying vec3 v; void main(){ float f=pow(1.0-abs(dot(n,v)),2.2); gl_FragColor=vec4(c*1.4, f); }',
+    fragmentShader: 'uniform vec3 c; varying vec3 n; varying vec3 v; void main(){ float d=clamp(abs(dot(normalize(n),normalize(v))),0.0,1.0); float f=pow(1.0-d,2.2); gl_FragColor=vec4(c*1.4, f); }',
   });
   return new THREE.Mesh(new THREE.SphereGeometry(r * 1.1, 48, 24), m);
 }
@@ -101,7 +111,7 @@ function starMaterial(color) {
       float ns(vec3 q){ vec3 i=floor(q), f=fract(q); f=f*f*(3.-2.*f);
         return mix(mix(mix(h(i),h(i+vec3(1,0,0)),f.x),mix(h(i+vec3(0,1,0)),h(i+vec3(1,1,0)),f.x),f.y),mix(mix(h(i+vec3(0,0,1)),h(i+vec3(1,0,1)),f.x),mix(h(i+vec3(0,1,1)),h(i+vec3(1,1,1)),f.x),f.y),f.z); }
       void main(){ vec3 q=normalize(p)*6.0; float g=ns(q+t*0.15)*0.5+ns(q*2.3-t*0.2)*0.3+ns(q*5.1+t*0.3)*0.2;
-        float limb=pow(abs(dot(n,v)),0.45); vec3 col=c*(0.9+g*0.9)*(0.55+0.65*limb)+vec3(1.)*pow(g,4.)*0.6; gl_FragColor=vec4(col*1.6,1.); }`,
+        float limb=pow(clamp(abs(dot(normalize(n),normalize(v))),0.0,1.0),0.45); vec3 col=c*(0.9+g*0.9)*(0.55+0.65*limb)+vec3(1.)*pow(g,4.)*0.6; gl_FragColor=vec4(col*1.6,1.); }`,
   });
 }
 
@@ -257,7 +267,7 @@ function shieldMaterial(color) {
     transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
     vertexShader: 'varying vec3 nw; varying vec3 vw; void main(){ nw=normalize(mat3(modelMatrix)*normal); vec4 w=modelMatrix*vec4(position,1.); vw=normalize(cameraPosition-w.xyz); gl_Position=projectionMatrix*viewMatrix*w; }',
     fragmentShader: `uniform vec3 c; uniform float a; uniform float up; uniform vec3 hit; uniform float hs; varying vec3 nw; varying vec3 vw;
-      void main(){ float rim=pow(1.0-abs(dot(nw,vw)),2.5); float spot=pow(max(dot(nw,normalize(hit)),0.0),10.0)*hs;
+      void main(){ vec3 N=normalize(nw); float rim=pow(clamp(1.0-abs(dot(N,normalize(vw))),0.0,1.0),2.5); vec3 H=length(hit)>1e-4?normalize(hit):vec3(0.,0.,1.); float spot=pow(max(dot(N,H),0.0),10.0)*hs;
         float alpha=rim*(a*0.9+up*0.12)+spot*1.6; gl_FragColor=vec4(c*(1.0+spot*2.0),alpha); }`,
   });
 }
@@ -283,11 +293,14 @@ export class Renderer {
     this.view = 'chase'; this.yaw = 0; this.pitch = 0.22; this.zoom = 1; this.origin = { x: 0, z: 0 }; this.shake = 0; this.time = 0;
     this.buildStreaks(); this.buildDust();
     this.bodySector = null;
+    this.post = true;
     // post-processing: bloom makes every emissive surface, beam and star glow
-    this.composer = new EffectComposer(this.r, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }));
+    this.composer = new EffectComposer(this.r, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType }));
     this.composer.addPass(new RenderPass(this.scene, this.cam));
+    this.composer.addPass(new ShaderPass(ScrubShader));
     this.bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.75, 0.45, 1.15); this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
+    this.fxaa = new ShaderPass(FXAAShader); this.composer.addPass(this.fxaa);
     this.resize();
     addEventListener('resize', () => this.resize());
     let drag = null;
@@ -300,6 +313,7 @@ export class Renderer {
   resize() {
     const c = this.r.domElement, w = c.clientWidth, h = c.clientHeight; if (!w || !h) return;
     this.r.setSize(w, h, false); this.composer.setSize(w, h); this.bloom.resolution.set(w / 2, h / 2);
+    const pr = this.r.getPixelRatio(); this.fxaa.material.uniforms.resolution.value.set(1 / (w * pr), 1 / (h * pr));
     this.cam.aspect = w / h; this.cam.updateProjectionMatrix();
   }
   buildSky() {
@@ -442,7 +456,7 @@ export class Renderer {
       } });
     } else if (ev.e === 'hit') {
       const o = this.shipObjs.get(ev.id), e = ents.get(ev.id);
-      if (o && ev.s) { o.flash = 1; if (ev.fx != null && e) o.shMat.uniforms.hit.value.set(ev.fx - e.rx, 0, ev.fz - e.rz).normalize(); }
+      if (o && ev.s) { o.flash = 1; if (ev.fx != null && e && Math.hypot(ev.fx - e.rx, ev.fz - e.rz) > 1) o.shMat.uniforms.hit.value.set(ev.fx - e.rx, 0, ev.fz - e.rz).normalize(); }
       if (!ev.s) { this.spark(ev.x, ev.z, '#ffb060', 90); this.debris(ev.x, ev.z, 6, 30); }
       if (ev.id === myId) this.shake = Math.max(this.shake, ev.s ? 0.35 : 0.8);
     } else if (ev.e === 'boom') this.explosion(ev.x, ev.z, ev.size || 50);
@@ -563,7 +577,7 @@ export class Renderer {
     for (let i = 0; i < dp.length; i += 3) { dp[i] = ((((this.dustW[i] - ox) % B) + B) % B) - B / 2; dp[i + 1] = this.dustW[i + 1] - B / 2; dp[i + 2] = ((((this.dustW[i + 2] - oz) % B) + B) % B) - B / 2; }
     this.dust.geometry.attributes.position.needsUpdate = true;
     this.dust.material.opacity = 0.5 * (1 - warpK);
-    this.composer.render(dt);
+    if (this.post) this.composer.render(dt); else this.r.render(this.scene, this.cam);
   }
   project(x, z, y = 0) {
     const v = this.P(x, z, y).project(this.cam), c = this.r.domElement;

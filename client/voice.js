@@ -127,25 +127,35 @@ export class Sfx {
     f.connect(g); g.connect(this.master); this.amb = g;
   }
   _engine() {
+    // soft futuristic drive: a sine pad (root, fifth, octave) with slow breathing, plus airy shimmer at warp
     const c = this.ctx;
-    this.engF = c.createBiquadFilter(); this.engF.type = 'lowpass'; this.engF.frequency.value = 200; this.engF.Q.value = 3;
+    this.engF = c.createBiquadFilter(); this.engF.type = 'lowpass'; this.engF.frequency.value = 900; this.engF.Q.value = 0.3;
     this.engG = c.createGain(); this.engG.gain.value = 0;
-    this.engO = [c.createOscillator(), c.createOscillator()]; this.engO[0].type = 'sawtooth'; this.engO[1].type = 'triangle';
-    this.engO.forEach(o => { o.frequency.value = 55; o.connect(this.engF); o.start(); });
-    const wn = c.createBufferSource(); wn.buffer = this._noiseBuf(3); wn.loop = true; this.warpF = c.createBiquadFilter(); this.warpF.type = 'bandpass'; this.warpF.frequency.value = 800; this.warpF.Q.value = 1.5;
-    this.warpG = c.createGain(); this.warpG.gain.value = 0; wn.connect(this.warpF); this.warpF.connect(this.warpG); this.warpG.connect(this.master); wn.start();
-    this.engF.connect(this.engG); this.engG.connect(this.master);
+    const breath = c.createGain(); breath.gain.value = 1;
+    const lfo = c.createOscillator(), lfoG = c.createGain(); lfo.frequency.value = 0.18; lfoG.gain.value = 0.25; lfo.connect(lfoG); lfoG.connect(breath.gain); lfo.start();
+    this.engO = [[1, 0.5, -4], [1, 0.5, 5], [1.5, 0.28, 2], [2, 0.14, -3]].map(([ratio, amp, detune]) => {
+      const o = c.createOscillator(), g = c.createGain(); o.type = 'sine'; o.frequency.value = 110 * ratio; o.detune.value = detune; g.gain.value = amp;
+      o.connect(g); g.connect(this.engF); o.start(); return { o, ratio };
+    });
+    this.engF.connect(breath); breath.connect(this.engG);
+    const send = c.createGain(); send.gain.value = 0.5; this.engG.connect(this.master); this.engG.connect(send); send.connect(this.verb);
+    // warp shimmer: high, quiet, slowly beating sines through the reverb
+    this.warpG = c.createGain(); this.warpG.gain.value = 0;
+    this.warpO = [880, 1318.5, 1760.6].map(f => { const o = c.createOscillator(); o.type = 'sine'; o.frequency.value = f; o.connect(this.warpG); o.start(); return o; });
+    const air = c.createBufferSource(); air.buffer = this._noiseBuf(3); air.loop = true; this.warpF = c.createBiquadFilter(); this.warpF.type = 'bandpass'; this.warpF.frequency.value = 2500; this.warpF.Q.value = 0.7;
+    const airG = c.createGain(); airG.gain.value = 0.25; air.connect(this.warpF); this.warpF.connect(airG); airG.connect(this.warpG); air.start();
+    const ws = c.createGain(); ws.gain.value = 0.8; this.warpG.connect(ws); ws.connect(this.verb); this.warpG.connect(this.master);
   }
   // continuous engine voice: speed 0..1 of impulse, warp factor 0..9
   setEngine(speed, warp, alertRed) {
-    if (!this.ctx) return; const t = this.ctx.currentTime, k = 0.25;
-    const f = 42 + speed * 38 + warp * 6;
-    this.engO[0].frequency.setTargetAtTime(f, t, k); this.engO[1].frequency.setTargetAtTime(f * 1.505, t, k);
-    this.engF.frequency.setTargetAtTime(160 + speed * 500 + warp * 120, t, k);
-    this.engG.gain.setTargetAtTime(0.02 + speed * 0.06 + (warp ? 0.03 : 0), t, k);
-    this.warpG.gain.setTargetAtTime(warp ? 0.05 + warp * 0.008 : 0, t, 0.4);
-    this.warpF.frequency.setTargetAtTime(500 + warp * 260, t, 0.5);
-    this.amb.gain.setTargetAtTime(alertRed ? 0.07 : 0.05, t, 1);
+    if (!this.ctx) return; const t = this.ctx.currentTime, k = 0.6;
+    const base = 98 + speed * 22 + warp * 4; // gentle pitch lift with speed
+    for (const { o, ratio } of this.engO) o.frequency.setTargetAtTime(base * ratio, t, k);
+    this.engF.frequency.setTargetAtTime(600 + speed * 700 + warp * 150, t, k);
+    this.engG.gain.setTargetAtTime(0.012 + speed * 0.028 + (warp ? 0.01 : 0), t, k);
+    this.warpG.gain.setTargetAtTime(warp ? 0.008 + warp * 0.0015 : 0, t, 0.8);
+    this.warpF.frequency.setTargetAtTime(1800 + warp * 250, t, 0.8);
+    this.amb.gain.setTargetAtTime(alertRed ? 0.06 : 0.04, t, 1);
   }
   play(kind, vol = 1) {
     if (!this.ctx) return; const t = this.ctx.currentTime, T = (f, ty, d, v, o) => this.tone(f, ty, t + (o?.at || 0), d, v * vol, o), N = (d, v, o) => this.noise(t + (o?.at || 0), d, v * vol, o);
@@ -167,8 +177,8 @@ export class Sfx {
       case 'micOff': T(990, 'sine', 0.06, 0.09, { send: 0.05 }); T(660, 'sine', 0.08, 0.09, { at: 0.06, send: 0.05 }); break;
       case 'hail': [660, 990, 1320].forEach((f, i) => T(f, 'sine', 0.18, 0.12, { at: i * 0.1, send: 0.3 })); N(0.35, 0.06, { type: 'bandpass', f: 2000, q: 0.8, at: 0.3 }); break;
       case 'commClose': T(1320, 'sine', 0.1, 0.1); T(660, 'sine', 0.14, 0.1, { at: 0.08 }); N(0.12, 0.05, { type: 'bandpass', f: 2500, at: 0.05 }); break;
-      case 'warp': N(2.4, 0.35, { type: 'bandpass', f: 150, to: 4000, q: 2, a: 0.4, send: 0.5 }); T(70, 'sawtooth', 1.4, 0.15, { to: 700, a: 0.2 }); T(40, 'sine', 1.2, 0.5, { at: 1.1, to: 25 }); break;
-      case 'warpOut': N(1.2, 0.3, { type: 'bandpass', f: 3000, to: 150, q: 2 }); T(600, 'sawtooth', 0.9, 0.1, { to: 60 }); break;
+      case 'warp': N(2.4, 0.16, { type: 'bandpass', f: 300, to: 3000, q: 1, a: 0.6, send: 0.6 }); T(220, 'sine', 1.6, 0.08, { to: 880, a: 0.4, send: 0.7 }); T(330, 'sine', 1.6, 0.05, { to: 1320, a: 0.5, send: 0.7 }); T(55, 'sine', 1.4, 0.25, { at: 1.0, to: 35 }); break;
+      case 'warpOut': N(1.4, 0.12, { type: 'bandpass', f: 2500, to: 300, q: 1, send: 0.6 }); T(880, 'sine', 1.2, 0.06, { to: 220, send: 0.7 }); break;
       case 'dock': N(0.25, 0.5, { f: 600, to: 100 }); T(110, 'square', 0.3, 0.12, { to: 70, send: 0.6 }); T(1400, 'triangle', 0.6, 0.04, { at: 0.05, send: 0.8 }); break;
       case 'loot': [1047, 1319, 1568, 2093].forEach((f, i) => T(f, 'sine', 0.2, 0.09, { at: i * 0.06, send: 0.4 })); break;
       case 'warn': T(880, 'square', 0.12, 0.08); T(880, 'square', 0.12, 0.08, { at: 0.25 }); break;

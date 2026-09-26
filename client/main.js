@@ -120,6 +120,7 @@ function startBridge(m) {
   S.gal = new Galaxy(m.seed); S.you = m.you; S.profile = m.profile;
   showScreen('bridge');
   R = new Renderer($('#view'), S.gal);
+  try { R.post = localStorage.getItem('mtrek.gfx') !== 'low'; } catch { }
   setTimeout(() => R.resize(), 50);
   refreshProfile();
   drawPortrait($('#pCaptain').getContext('2d'), captain.look);
@@ -954,11 +955,12 @@ function toggleHelp(force) {
 function toggleSettings() {
   const el = $('#settings'), show = el.classList.contains('hidden'); el.classList.toggle('hidden', !show); if (!show) return;
   el.innerHTML = `<div class="comm-head"><span>SETTINGS</span><button class="key small" onclick="this.closest('.overlay').classList.add('hidden')">Close</button></div>
-  <div class="row"><button class="key small" id="sTts">Voice output: ${voice.ttsOn ? 'ON' : 'OFF'}</button><button class="key small" id="sMode">Voice input: ${voice.mode === 'ptt' ? 'Push-to-talk' : 'Open mic'}</button></div>
+  <div class="row"><button class="key small" id="sTts">Voice output: ${voice.ttsOn ? 'ON' : 'OFF'}</button><button class="key small" id="sGfx">Graphics: ${R.post ? 'High (bloom)' : 'Low'}</button><button class="key small" id="sMode">Voice input: ${voice.mode === 'ptt' ? 'Push-to-talk' : 'Open mic'}</button></div>
   <div class="row">Sound volume <input type="range" id="sVol" min="0" max="1" step="0.05" value="${sfx.vol}"></div>
   <div class="row">Camera: ${['chase', 'cinematic', 'tactical', 'rear', 'target'].map(v => `<button class="key small" data-v="${v}">${v}</button>`).join('')}</div>
   <p class="sub">Voice recognition uses your browser's speech service (Chrome or Edge), which needs the page opened from localhost for microphone access.</p>`;
   $('#sTts').onclick = () => { voice.ttsOn = !voice.ttsOn; if (!voice.ttsOn) voice.hush(); toggleSettings(); toggleSettings(); };
+  $('#sGfx').onclick = () => { R.post = !R.post; try { localStorage.setItem('mtrek.gfx', R.post ? 'high' : 'low'); } catch { } toggleSettings(); toggleSettings(); };
   $('#sMode').onclick = () => { setOpenMic(voice.mode === 'ptt'); toggleSettings(); toggleSettings(); };
   $('#sVol').oninput = e => { sfx.vol = +e.target.value; if (sfx.master) sfx.master.gain.value = sfx.vol; };
   for (const b of el.querySelectorAll('[data-v]')) b.onclick = () => { R.view = b.dataset.v; };
