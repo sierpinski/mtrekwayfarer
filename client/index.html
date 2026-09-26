@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Oxanium:wght@400;600;800&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
-<script type="importmap">{ "imports": { "three": "/lib/three/three.module.js" } }</script>
+<script type="importmap">{ "imports": { "three": "/lib/three/three.module.js", "three/addons/": "/lib/three-addons/" } }</script>
 </head>
 <body>
 
@@ -80,24 +80,28 @@
       <div><div class="k">Commanding</div><div id="capName" class="v"></div><div id="capSub" class="sub"></div></div>
     </div>
     <div class="card vesta">
-      <canvas id="pVesta" width="160" height="100"></canvas>
+      <canvas id="pVesta"></canvas>
       <div><div class="k">Ship's Mind</div><div class="v">VESTA</div><div id="vestaState" class="sub">Standing by</div></div>
     </div>
-    <div class="card mission"><div class="k">Contract</div><div id="missionText" class="sub">None. Hail a starbase or a settled world to ask for work.</div></div>
+    <div class="card mission"><div class="k">Contract</div><div id="missionText" class="sub"></div></div>
     <div id="log" class="card log"></div>
   </aside>
 
   <main id="viewport">
     <canvas id="view"></canvas>
+    <div id="screenFx"></div>
     <div id="labels"></div>
-    <div class="frame"></div>
-    <div id="speedLine"></div>
+    <canvas id="compass"></canvas>
+    <div class="reticle"></div>
+    <div class="frame"><i class="c tl"></i><i class="c tr"></i><i class="c bl"></i><i class="c br"></i></div>
+    <div id="arrowTgt" class="edge"><i></i><span></span></div>
+    <div id="arrowNav" class="edge"><i></i><span></span></div>
     <div id="interim" class="hidden"></div>
     <div id="toast"></div>
     <div id="comm" class="overlay hidden">
       <div class="comm-head"><span id="commTitle"></span><button class="key small" id="commClose">End Transmission</button></div>
       <div class="comm-body">
-        <canvas id="pComm" width="220" height="220"></canvas>
+        <div class="comm-portrait"><canvas id="pComm" width="220" height="220"></canvas><div class="scan"></div></div>
         <div class="comm-text">
           <div id="commWho" class="v"></div><div id="commSub" class="sub"></div>
           <div id="commSay" class="say"></div>
@@ -112,7 +116,7 @@
     <div id="map" class="overlay full hidden">
       <canvas id="mapCanvas"></canvas>
       <div class="map-legend" id="mapLegend"></div>
-      <div class="map-help">Scroll to zoom. Drag to pan. Click a sector to lay in a course. Press M to close.</div>
+      <div class="map-help">Scroll to zoom · drag to pan · click a sector to lay in a course · M to close</div>
     </div>
     <div id="help" class="overlay hidden"></div>
     <div id="settings" class="overlay hidden"></div>
@@ -120,45 +124,45 @@
   </main>
 
   <aside id="right">
-    <div class="card sensors"><div class="k">Sensors <span id="radarRange" class="sub"></span></div><canvas id="radar" width="260" height="260"></canvas></div>
-    <div class="card target" id="targetCard"><div class="k">Target</div><div id="tgtInfo" class="sub">No target</div></div>
+    <div class="card sensors"><div class="k">Sensors <span id="radarRange" class="sub"></span><span class="sub" style="float:right">click to zoom</span></div><canvas id="radar"></canvas></div>
+    <div class="card target" id="targetCard"><div class="k">Target Lock</div><canvas id="tgtGauge"></canvas><div id="tgtInfo"></div></div>
     <div class="card contacts"><div class="k">Contacts</div><div id="contacts"></div></div>
   </aside>
 
   <footer id="consoles">
     <div class="console helm">
       <div class="ctitle">HELM</div>
-      <div class="readout"><span>HDG</span><b id="hHeading">000</b><span>SPD</span><b id="hSpeed">STOP</b></div>
-      <div id="hCourse" class="sub"></div>
+      <canvas id="helmGauge" title="Click a bar to set warp"></canvas>
+      <div id="hCourse" class="course"></div>
       <div class="btnrow">
-        <button class="key small" data-cmd="warp 1">W1</button><button class="key small" data-cmd="warp 3">W3</button><button class="key small" data-cmd="warp 5">W5</button><button class="key small" data-cmd="warp 7">W7</button><button class="key small" data-cmd="warp 9">W9</button>
+        <button class="key small" data-cmd="quarter impulse">¼</button><button class="key small" data-cmd="half impulse">½</button><button class="key small" data-cmd="full impulse">FULL</button><button class="key small coral" data-cmd="all stop">STOP</button>
+        <button class="key small amber" data-cmd="engage">ENGAGE</button><button class="key small" data-cmd="orbit">ORBIT</button><button class="key small" data-cmd="dock" id="btnDock">DOCK</button><button class="key small" data-cmd="nearest starbase">⬡ BASE</button><button class="key small" data-cmd="map">MAP</button>
       </div>
-      <div class="btnrow">
-        <button class="key small" data-cmd="quarter impulse">¼ IMP</button><button class="key small" data-cmd="half impulse">½ IMP</button><button class="key small" data-cmd="full impulse">FULL</button><button class="key small coral" data-cmd="all stop">STOP</button>
-      </div>
-      <div class="btnrow"><button class="key small amber" data-cmd="engage">ENGAGE</button><button class="key small" data-cmd="orbit">ORBIT</button><button class="key small" data-cmd="dock" id="btnDock">DOCK</button><button class="key small" data-cmd="map">MAP</button></div>
     </div>
     <div class="console tactical">
       <div class="ctitle">TACTICAL</div>
-      <div class="btnrow"><button class="key teal" id="btnShields" data-cmd="raise shields">SHIELDS</button><button class="key coral" data-cmd="red alert">RED ALERT</button><button class="key small" data-cmd="stand down">STAND DOWN</button></div>
-      <div class="btnrow"><button class="key amber" data-cmd="fire phasers">PHASERS</button><button class="key amber" data-cmd="fire torpedo">TORPEDO</button><button class="key coral" data-cmd="launch all torpedoes">ALL TORPS</button></div>
-      <div class="btnrow"><button class="key small" data-cmd="target nearest hostile">TGT HOSTILE</button><button class="key small" data-cmd="target next">TGT NEXT</button><button class="key small" data-cmd="scan">SCAN</button><button class="key small" data-cmd="escorts attack">ESC ATK</button></div>
+      <div class="tac">
+        <canvas id="shieldGauge"></canvas>
+        <div class="tacbtns">
+          <div class="btnrow"><button class="key teal" id="btnShields" data-cmd="raise shields">SHIELDS</button><button class="key coral" data-cmd="attack">⌖ ATTACK</button><button class="key small" data-cmd="target next">TGT ▸</button></div>
+          <div class="btnrow"><button class="key amber cd" id="btnPhaser" data-cmd="fire phasers">⚡ PHASERS</button><button class="key amber cd" id="btnTorp" data-cmd="fire torpedo">◈ TORP</button><button class="key coral cd" id="btnTorpAll" data-cmd="launch all torpedoes">◈◈ ALL</button></div>
+          <div class="torps"><span>TORPEDOES</span><div id="vTorps" class="pips"></div></div>
+          <div class="btnrow"><button class="key small toggle" id="btnFAW" data-cmd="fire at will">FIRE AT WILL</button><button class="key small toggle" id="btnAutoDef" data-cmd="auto defense off">AUTO-DEF</button></div>
+          <div class="btnrow"><button class="key small" data-cmd="evasive">EVADE</button><button class="key small coral" data-cmd="retreat">RETREAT</button><button class="key small coral" data-cmd="red alert">RED ALERT</button></div>
+        </div>
+      </div>
     </div>
     <div class="console ops">
       <div class="ctitle">OPS</div>
-      <div class="bar"><span>HULL</span><div><i id="bHull"></i></div><b id="vHull"></b></div>
-      <div class="bar"><span>SHLD</span><div><i id="bShield"></i></div><b id="vShield"></b></div>
-      <div class="bar"><span>ENRG</span><div><i id="bEnergy"></i></div><b id="vEnergy"></b></div>
-      <div class="readout"><span>TORP</span><b id="vTorps"></b><span>ESC</span><b id="vEsc"></b></div>
+      <canvas id="ringGauge"></canvas>
+      <div class="power" id="power"><span>POWER</span><button class="key small" data-p="balanced">BAL</button><button class="key small" data-p="shields">SHD</button><button class="key small" data-p="weapons">WPN</button><button class="key small" data-p="engines">ENG</button></div>
+      <div class="esc"><span>ESCORTS</span><span id="vEsc"></span><button class="key small" data-cmd="escorts attack">ATK</button><button class="key small" data-cmd="escorts form up">FORM</button></div>
     </div>
     <div class="console command">
       <div class="ctitle">COMMAND</div>
-      <div class="btnrow">
-        <button id="btnMic" class="key mic">🎙 HOLD V / CLICK</button>
-        <button id="btnOpenMic" class="key small">OPEN MIC: OFF</button>
-      </div>
-      <div class="btnrow"><button class="key small lilac" data-cmd="hail">HAIL</button><button class="key small" data-cmd="market">MARKET</button><button class="key small" data-cmd="missions">CONTRACTS</button><button class="key small" data-cmd="status report">STATUS</button></div>
-      <input id="cmdLine" placeholder="Type an order, e.g. 'set course for the nearest starbase' (Enter)">
+      <div class="btnrow"><button id="btnMic" class="key mic"><span>🎙 HOLD V · TALK</span><canvas id="micMeter"></canvas></button><button id="btnOpenMic" class="key small toggle">OPEN MIC OFF</button></div>
+      <div class="btnrow"><button class="key small lilac" data-cmd="hail">HAIL</button><button class="key small" data-cmd="market">MARKET</button><button class="key small" data-cmd="missions">CONTRACTS</button><button class="key small" data-cmd="status report">STATUS</button><button class="key small" data-cmd="scan">SCAN</button></div>
+      <input id="cmdLine" placeholder="Type an order… e.g. nearest starbase · attack · fire at will (Enter)">
     </div>
   </footer>
 </section>

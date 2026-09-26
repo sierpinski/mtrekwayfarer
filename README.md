@@ -21,21 +21,37 @@ MTREK: Wayfarer is a multiplayer starship command game inspired by the telnet cl
 
 ## Giving orders
 
-Hold **V**, or click the mic, and speak. For hands-free play, turn on **Open Mic**. You can also press **Enter** and type. Starting with "Computer" is optional, and you can chain orders with "and".
+Hold **V**, or the mic button, and speak. For hands-free play, turn on **Open Mic**. You can also press **Enter** and type. Starting with "Computer" is optional, and you can chain orders with "and".
+
+* Any new order, key press, button click or mic key-up interrupts whoever is talking.
+* On open mic, anything that sounds like the ship's own voice echoing back is ignored. If you talk over it, playback stops.
+* When an order isn't understood, you hear a short error tone. VESTA only says a brief line ("Say again?") on the first miss.
 
 | Station | Examples |
 |---|---|
-| Helm | "set course for the nearest starbase" → "engage", "take us to Tessary four", "set course for sector 104 88", "go home", "set course for our contract", "warp 6", "full impulse", "all stop", "heading two seven zero", "come about", "orbit", "dock", "undock" |
-| Tactical | "attack", "red alert", "raise shields", "target the nearest hostile", "fire phasers", "launch all torpedoes", "scan", "escorts attack" |
-| Comms | "hail the starbase", "hail the planet", then "request docking", "any work?", "news", "tell me about your people", "accept contract 2", "end transmission" |
-| Ops | "status report", "where are we", "market", "buy a shield upgrade", "buy an escort", "purchase an apartment", "buy an orbital dock", "galaxy map", "tell me about the Khoss" |
+| Navigate | "nearest starbase", "closest planet", "take me to the nearest settled world", "nearest Sarn port", "next star system", "Tessary four" (a place name alone goes there), "80 87" (sector coordinates), "go home", "set course for our contract", "warp 6", "full speed", "speed up", "slow down", "all stop", "heading 270", "come about", "orbit", "dock", "follow the target" |
+| Fight | "attack", "intercept the Reaver", "fire at will", "hold fire", "fire phasers", "launch all torpedoes", "target nearest hostile", "evasive maneuvers", "retreat", "divert power to shields", "all power to weapons", "balance power", "escorts attack" |
+| Talk | "hail the starbase", "hail the planet", then "request docking", "any work?", "the second one", "news", "goodbye" |
+| Ops | "status report", "where are we", "scan", "market", "buy a shield upgrade", "buy an escort", "purchase an apartment", "buy an orbital dock", "galaxy map", "tell me about the Khoss" |
 
-Keyboard: W/S throttle · A/D turn · 1–9 warp · 0 stop · Space phasers · T torpedo (Shift+T all) · Tab target · R shields · H hail · O orbit · K dock · E engage · M map · C camera. Drag the viewscreen to look around and scroll to zoom.
+Keyboard: W/S throttle · A/D turn · 1–9 warp · 0 stop · Space phasers · T torpedo (Shift+T all) · F fire at will · Tab target · R shields · H hail · O orbit · K dock · E engage · M map · C camera. Drag the viewscreen to look around and scroll to zoom.
+
+### Ship systems
+
+* **Auto-defense** is on by default. When anything locks onto you or fires on you, the ship raises shields, goes to red alert and targets the attacker. When the fight is over, it stands down.
+* **Fire at will**: phasers fire on their own at hostile targets in range.
+* **Power routing**:
+  * Shields: 2.5× shield regeneration.
+  * Weapons: +30% damage and faster recharge.
+  * Engines: +35% impulse, tighter turns and cheaper warp.
+* **Damage control** slowly repairs the hull when you're out of combat.
+* **Salvage pods** drop from wrecks. Fly close and they're tractored in for credits, and sometimes torpedoes.
+* Your fire-at-will, auto-defense and power settings are saved with your captain.
 
 ## How it's built
 
 * `shared/galaxy.js` builds the whole universe from hash functions: factions, lore, stars, planets, starbases, people, missions and prices. The server and the client run the same code, so the galaxy is never sent over the network. Only ships move.
 * `server/` runs a 20 Hz authoritative simulation: ships, NPC AI, escorts, torpedoes, starbase defenses, economy and saves. It only spawns NPCs near players.
-* `client/` has a Three.js viewscreen with procedural ship models, noise-textured planets and a floating origin for the large coordinates. It also has the command-deck UI, 2D procedural portraits, synthesized sound effects, the Web Speech voice layer and a natural-language order parser.
+* `client/` has a Three.js viewscreen with bloom, environment lighting, procedural hull textures, noise-generated planets with clouds and city lights, engine trails and a floating origin for the large coordinates. It also has the command-deck instruments, 2D procedural portraits, a synthesized sound design with reverb and a speed-driven engine loop, the Web Speech voice layer and a natural-language order parser.
 
 No art assets are used. Everything is generated.

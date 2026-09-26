@@ -21,7 +21,7 @@ try { world = JSON.parse(fs.readFileSync(worldFile, 'utf8')); } catch { world = 
 if (process.env.SEED) world.seed = +process.env.SEED >>> 0;
 
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml' };
-const ROUTES = [['/lib/three/', path.join(ROOT, 'node_modules/three/build/')], ['/shared/', path.join(ROOT, 'shared/')], ['/', path.join(ROOT, 'client/')]];
+const ROUTES = [['/lib/three/', path.join(ROOT, 'node_modules/three/build/')], ['/lib/three-addons/', path.join(ROOT, 'node_modules/three/examples/jsm/')], ['/shared/', path.join(ROOT, 'shared/')], ['/', path.join(ROOT, 'client/')]];
 
 const server = http.createServer((req, res) => {
   let url = decodeURIComponent(req.url.split('?')[0]);

@@ -10,6 +10,13 @@ const angDiff = (a, b) => { let d = (b - a) % TAU; if (d > Math.PI) d -= TAU; if
 const bearing = (s, x, z) => Math.atan2(x - s.x, -(z - s.z));
 const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const norm = a => ((a % TAU) + TAU) % TAU;
+// power distribution presets
+const POWER = {
+  balanced: { dmg: 1, shield: 1, impulse: 1, turn: 1, warp: 1 },
+  shields: { dmg: 0.8, shield: 2.5, impulse: 1, turn: 1, warp: 1 },
+  weapons: { dmg: 1.3, shield: 0.6, impulse: 1, turn: 1, warp: 1 },
+  engines: { dmg: 0.85, shield: 0.8, impulse: 1.35, turn: 1.3, warp: 0.7 },
+};
 const PREFIX = { accord: 'AMS', khoss: 'KHV', ilithi: 'Lattice', sarn: 'SFC', vael: 'Vael', corsair: 'Corsair', hollow: 'Hollow' };
 
 export class Game {
@@ -20,6 +27,7 @@ export class Game {
     fs.mkdirSync(path.join(dataDir, 'players'), { recursive: true });
     this.ships = new Map();
     this.torps = [];
+    this.loot = [];
     this.players = new Map(); // connId -> session
     this.populated = new Map();
     this.events = [];
@@ -84,6 +92,7 @@ export class Game {
     }
     const s = this.makeShip('player', 'accord', st, x, z, p.profile.shipName);
     s.pid = p.id; s.regen = st.regen;
+    Object.assign(s, p.profile.prefs || {}); // captain's standing orders survive reconnects and new hulls
     p.ship = s; p.dead = 0; p.lastSector = null;
     // spawn escorts
     p.profile.escorts.forEach((e, i) => this.spawnEscort(p, e, i));
@@ -101,12 +110,14 @@ export class Game {
       regen: st.regen || st.energy * 0.03, maxTorps: st.torps, torps: st.torps, tubes: st.tubes, dmg: st.dmg, range: st.range,
       impulse: st.impulse, turn: st.turn * D2R, maxWarp: st.maxWarp, size: st.size, target: null, turnTo: null, turnDir: 0,
       ap: null, orbit: null, docked: null, phCd: 0, tpCd: 0, lastHitBy: null, lastHitT: -99, alert: 'green', torpAcc: 0,
+      power: 'balanced', fireAtWill: false, autoDef: true, autoRaised: false, lastCombat: -99, evasive: 0,
     };
     this.ships.set(s.id, s);
     return s;
   }
   removeShip(s) { s.dead = true; this.ships.delete(s.id); }
   ownerOf(s) { return s.pid ? this.players.get(s.pid) : null; }
+  savePrefs(p) { const s = p.ship; p.profile.prefs = { power: s.power, fireAtWill: s.fireAtWill, autoDef: s.autoDef }; }
   refit(p) {
     const s = p.ship; if (!s) return;
     const st = playerStats(p.profile.upgrades), fr = k => s[k] / s['max' + k[0].toUpperCase() + k.slice(1)];
@@ -152,7 +163,7 @@ export class Game {
       case 'dock': this.doDock(s, p); break;
       case 'undock':
         if (!s.docked) return this.say(p, 'We are not docked.');
-        s.docked = null; s.throttle = 0.2; this.say(p, 'Docking clamps released. We are clear to maneuver.'); break;
+        s.docked = null; s.throttle = 0.2; this.say(p, 'Clamps released.'); break;
       case 'escorts': for (const e of this.ships.values()) if (e.kind === 'escort' && e.pid === p.id) e.mode = a; break;
       case 'buy': this.buy(p, a); break;
       case 'missions': {
@@ -165,9 +176,22 @@ export class Game {
         if (!m) return this.say(p, 'That contract is no longer available.');
         if (p.profile.mission) this.say(p, 'Our previous contract has been cancelled.', 0);
         m.from = b.name; p.profile.mission = m; this.sendProfile(p);
-        this.say(p, `Contract accepted. ${m.text} Reward, ${m.reward} credits.`); break;
+        this.say(p, `Contract accepted.`); break;
       }
       case 'abandon': p.profile.mission = null; this.sendProfile(p); this.say(p, 'Contract abandoned.'); break;
+      case 'power': if (['balanced', 'shields', 'weapons', 'engines'].includes(a)) s.power = a; this.savePrefs(p); break;
+      case 'fireAtWill': s.fireAtWill = !!a; this.savePrefs(p); break;
+      case 'autoDef': s.autoDef = !!a; this.savePrefs(p); break;
+      case 'evasive': if (undockCheck()) return; s.orbit = null; s.ap = null; s.warp = 0; s.evasive = this.time + 10; s.throttle = 1; break;
+      case 'retreat': {
+        if (undockCheck()) return;
+        let th = null, bd = 15000;
+        for (const o of this.ships.values()) { const d = dist(s, o); if (d < bd && (this.hostile(s, o) || o.target === s.id)) { bd = d; th = o; } }
+        const away = th ? bearing(th, s.x, s.z) : s.h + Math.PI;
+        s.orbit = null; s.shieldsUp = true; p.course = null;
+        s.ap = { x: s.x + Math.sin(away) * 60000, z: s.z - Math.cos(away) * 60000, name: 'a safe distance', stopD: 500 };
+        this.say(p, th ? `Breaking away from ${th.name}. Shields up.` : 'Moving to a safe distance.'); break;
+      }
       case 'respawnHere': {
         const at = s.docked || s.orbit?.pid; const pr = p.profile;
         if (!at || !pr.props.some(x => x.at === at)) return this.say(p, 'We need to be docked or orbiting at one of your properties to register residency.');
@@ -183,16 +207,16 @@ export class Game {
       if (pid && pl.id !== pid) continue;
       const d = dist(s, pl) - pl.radius; if (d < bd) { bd = d; best = pl; }
     }
-    if (!best) return this.say(p, 'There are no planets in range, Captain.');
+    if (!best) return this.say(p, 'No planets in range.');
     if (bd > 1400) {
       p.course = null;
       s.ap = { x: best.x, z: best.z, name: best.name, then: 'orbit', body: best.id, stopD: best.radius + 350 };
-      return this.say(p, `Setting course to orbit ${best.name}.`);
+      return this.say(p, `Heading to orbit ${best.name}.`);
     }
     s.warp = 0; s.ap = null; s.turnTo = null; s.turnDir = 0;
     const r = clamp(dist(s, best), best.radius + 140, best.radius + 500);
     s.orbit = { pid: best.id, cx: best.x, cz: best.z, r, ang: Math.atan2(s.z - best.z, s.x - best.x) };
-    this.say(p, `Standard orbit established around ${best.name}.`);
+    this.say(p, `Orbiting ${best.name}.`);
     this.checkMission(p);
   }
   doDock(s, p) {
@@ -207,11 +231,11 @@ export class Game {
     if (d > 900 && !b.odock) {
       p.course = null; s.orbit = null;
       s.ap = { x: b.x, z: b.z, name: b.name, then: 'dock', body: b.id, stopD: 450 };
-      return this.say(p, `Docking request acknowledged by ${b.name}. Setting approach vector.`);
+      return this.say(p, `Approaching ${b.name} to dock.`);
     }
     s.docked = b.id; s.orbit = null; s.ap = null; s.warp = 0; s.throttle = 0; s.speed = 0; s.shieldsUp = false; s.turnDir = 0; s.turnTo = null;
     if (!b.odock) { const a = Math.atan2(s.z - b.z, s.x - b.x); s.x = b.x + Math.cos(a) * 260; s.z = b.z + Math.sin(a) * 260; s.h = norm(bearing(s, b.x, b.z)); }
-    this.say(p, `Docking complete at ${b.name}. Repairs and rearming are under way.`);
+    this.say(p, `Docked at ${b.name}. Repairs under way.`);
     this.send(p, { t: 'docked', at: b.id });
   }
 
@@ -260,21 +284,34 @@ export class Game {
   firePhaser(s, p) {
     const t = this.ships.get(s.target);
     if (!t) return p && this.say(p, 'No target selected.');
-    if (s.warp > 0) return p && this.say(p, 'We cannot fire phasers while at warp.');
-    if (s.docked) return p && this.say(p, 'Weapons are locked while docked.');
+    if (s.warp > 0) return p && this.say(p, 'Not at warp, Captain.');
+    if (s.docked) return p && this.say(p, 'Weapons locked while docked.');
     const d = dist(s, t);
-    if (d > s.range) return p && this.say(p, `Target is out of phaser range. Distance ${Math.round(d)}, range ${Math.round(s.range)}.`);
+    if (d > s.range) return p && this.say(p, `Out of range. ${(d / 1000).toFixed(1)} thousand.`);
     if (s.phCd > 0) return;
     const cost = 25 + s.dmg * 0.8;
-    if (s.energy < cost) return p && this.say(p, 'Insufficient energy for phasers.');
-    s.energy -= cost; s.phCd = 1.0;
-    this.events.push({ e: 'phaser', a: s.id, b: t.id, f: s.faction, x: s.x, z: s.z });
-    this.damage(t, s.dmg * (1 - 0.45 * d / s.range) * (0.9 + Math.random() * 0.2), s);
+    if (s.energy < cost) return p && this.say(p, 'Not enough energy.');
+    s.energy -= cost; s.phCd = 1.0 * (s.power === 'weapons' ? 0.75 : 1);
+    // evasive targets at range shrug off some beams
+    const miss = t.evasive > this.time && d > 900 && Math.random() < 0.3;
+    this.events.push({ e: 'phaser', a: s.id, b: t.id, f: s.faction, x: s.x, z: s.z, miss });
+    if (!miss) this.damage(t, s.dmg * POWER[s.power].dmg * (1 - 0.45 * d / s.range) * (0.9 + Math.random() * 0.2), s);
+  }
+  // player ship reflexes: raise shields, red alert, lock the attacker (toggle: autoDef)
+  autoDefend(s, src) {
+    s.lastCombat = this.time;
+    const p = this.ownerOf(s); if (!p || !s.autoDef || s.docked) return;
+    let changed = false;
+    if (!s.shieldsUp) { s.shieldsUp = true; changed = true; }
+    if (s.alert !== 'red') { s.alert = 'red'; s.autoRaised = true; changed = true; }
+    const cur = this.ships.get(s.target);
+    if (src && this.ships.has(src.id) && src.pid !== s.pid && (!cur || !(this.hostile(s, cur) || cur.target === s.id))) { s.target = src.id; changed = true; }
+    if (changed) this.send(p, { t: 'autodef', by: src?.name || 'unknown', id: src?.id });
   }
   fireTorps(s, n, p) {
-    if (s.warp > 0) return p && this.say(p, 'We cannot launch torpedoes at warp.');
-    if (s.docked) return p && this.say(p, 'Weapons are locked while docked.');
-    if (s.torps <= 0) return p && this.say(p, 'Torpedo magazine is empty.');
+    if (s.warp > 0) return p && this.say(p, 'Not at warp, Captain.');
+    if (s.docked) return p && this.say(p, 'Weapons locked while docked.');
+    if (s.torps <= 0) return p && this.say(p, 'Torpedoes depleted.');
     if (s.tpCd > 0) return p && this.say(p, 'Torpedo tubes are reloading.', 0);
     n = Math.min(n, s.torps, s.tubes);
     const t = this.ships.get(s.target);
@@ -293,7 +330,9 @@ export class Game {
     if (t.shieldsUp && t.shield > 0) { const a = Math.min(t.shield, dmg); t.shield -= a; dmg -= a; shield = true; }
     t.hull -= dmg;
     t.lastHitBy = src.id; t.lastHitT = this.time;
-    this.events.push({ e: 'hit', id: t.id, s: shield, x: t.x, z: t.z });
+    this.events.push({ e: 'hit', id: t.id, s: shield, x: t.x, z: t.z, fx: src.x, fz: src.z });
+    if (t.kind === 'player') this.autoDefend(t, src);
+    if (t.kind === 'npc' || t.kind === 'escort') t.lastCombat = this.time;
     const sp = this.ownerOf(src);
     if (t.kind === 'npc') {
       t.ai.aggro.add(src.id);
@@ -317,8 +356,11 @@ export class Game {
         m.got++;
         if (m.got >= m.n) this.completeMission(sp); else this.say(sp, `Contract progress: ${m.got} of ${m.n}.`, 0);
       }
-      if (bounty) { pr.credits += bounty; this.say(sp, `Target destroyed. Bounty of ${bounty} credits received.`); }
+      if (bounty) { pr.credits += bounty; this.say(sp, `Target destroyed. Bounty ${bounty} credits.`); }
       else this.say(sp, `Target destroyed.`);
+      // salvage pod drifts out of the wreck
+      const a = Math.random() * TAU;
+      this.loot.push({ id: this.nextId++, x: t.x, z: t.z, vx: Math.cos(a) * 40, vz: Math.sin(a) * 40, credits: Math.round(t.tier * 45 * (0.6 + Math.random())), torps: Math.random() < 0.4 ? 2 : 0, life: 150 });
       this.sendProfile(sp);
     }
     if (t.kind === 'escort') {
@@ -341,7 +383,7 @@ export class Game {
     const b = this.gal.body(m.id.split('#')[0]);
     if (b?.faction) p.profile.rep[b.faction] = Math.min(100, (p.profile.rep[b.faction] || 0) + 4);
     p.profile.mission = null;
-    this.say(p, `Contract complete. ${m.reward} credits have been transferred to our account.`);
+    this.say(p, `Contract complete. ${m.reward} credits.`);
     this.sendProfile(p); this.saveProfile(p);
   }
   checkMission(p) {
@@ -373,7 +415,7 @@ export class Game {
     }
     s.target = tgt ? tgt.id : null;
     if (tgt) {
-      if (this.ownerOf(tgt)) ai.wasHostile = true;
+      if (this.ownerOf(tgt)) { ai.wasHostile = true; if (tgt.kind === 'player' && dist(s, tgt) < 7000) this.autoDefend(tgt, s); }
       s.shieldsUp = true; s.warp = 0;
       const d = dist(s, tgt), b = bearing(s, tgt.x, tgt.z);
       if (s.hull < s.maxHull * 0.2 && s.faction !== 'hollow' && !ai.brave) {
@@ -404,7 +446,7 @@ export class Game {
     }
     s.target = tgt ? tgt.id : null;
     if (tgt) {
-      s.shieldsUp = true; s.warp = 0;
+      s.shieldsUp = true; s.warp = 0; own.lastCombat = Math.max(own.lastCombat, this.time - 10);
       const d = dist(s, tgt), b = bearing(s, tgt.x, tgt.z);
       s.turnTo = norm(d > 1500 ? b : b + Math.PI * 0.45 * (s.slot % 2 ? 1 : -1)); s.throttle = 1;
       if (d < s.range * 0.95) this.firePhaser(s);
@@ -437,15 +479,15 @@ export class Game {
       if (s.energy < 30) { s.warp = 0; }
     } else {
       if (s.warp) { s.warp = 0; s.speed = Math.min(s.speed, s.impulse); }
-      s.throttle = d > 3000 ? 1 : Math.max(0.12, (d - a.stopD) / 2500);
-      if (a.follow ? d < a.stopD : d < a.stopD + 60) {
+      s.throttle = clamp((d - a.stopD) / 1200, 0.35, 1); // brisk approach, gentle final brake
+      if (a.follow ? d < a.stopD : d < a.stopD + 150) {
         s.ap = null;
         if (a.follow) { s.throttle = 0.3; return; }
         s.throttle = 0; s.turnTo = null;
         if (p) {
           if (a.then === 'orbit') this.doOrbit(s, p, a.body);
           else if (a.then === 'dock') this.doDock(s, p);
-          else this.say(p, `We have arrived at ${a.name}.`);
+          else this.say(p, `Arrived at ${a.name}.`);
         }
       }
     }
@@ -456,7 +498,9 @@ export class Game {
     for (const p of this.players.values()) {
       const s = p.ship; if (!s || s.warp > 2) continue;
       const [sx, sy] = sectorOf(s.x, s.z), key = sectorKey(sx, sy);
-      if (this.time - (this.populated.get(key) ?? -1e9) < 240) continue;
+      const since = this.time - (this.populated.get(key) ?? -1e9);
+      if (since < 30) continue; // repopulate a sector whose ships have all gone (despawned, destroyed, or we left and came back)
+      if (since < 240 && [...this.ships.values()].some(o => o.kind === 'npc' && o.ai.home[0] === sx && o.ai.home[1] === sy)) continue;
       this.populated.set(key, this.time);
       const sec = this.gal.sector(sx, sy); if (!sec.star) continue;
       const r = rng(hash3(sx, sy, Math.floor(Date.now() / 240000)) ^ this.seed);
@@ -465,7 +509,7 @@ export class Game {
         let f;
         if (r() < sec.danger * 0.8) f = sec.owner === 'hollow' ? 'hollow' : (sec.owner === 'vael' && r() < 0.5 ? 'hollow' : 'corsair');
         else f = sec.owner && sec.owner !== 'hollow' ? (r() < 0.7 ? sec.owner : pick(r, ['sarn', 'accord', 'khoss', 'ilithi'])) : 'sarn';
-        const tier = clamp(1 + Math.floor(r() * r() * 3.2 + sec.danger * r() * 1.6), 1, 4);
+        const tier = clamp(1 + Math.floor(r() * r() * 3.2 + sec.danger * r() * 1.6), 1, Math.min(4, 1 + Math.ceil(sec.danger * 4)));
         let x, z, tries = 0;
         do { x = sx * SECTOR + 500 + r() * (SECTOR - 1000); z = sy * SECTOR + 500 + r() * (SECTOR - 1000); } while (Math.hypot(x - s.x, z - s.z) < 3500 && ++tries < 10);
         const st = classStats(f, tier);
@@ -507,7 +551,7 @@ export class Game {
     s.energy = Math.min(s.maxEnergy, s.energy + s.regen * DT);
     if (s.shieldsUp) {
       s.energy -= 2.5 * DT;
-      if (s.shield < s.maxShield && s.energy > 20) { const add = Math.min(s.maxShield - s.shield, s.maxShield * 0.035 * DT); s.shield += add; s.energy -= add * 1.2; }
+      if (s.shield < s.maxShield && s.energy > 20) { const add = Math.min(s.maxShield - s.shield, s.maxShield * 0.035 * POWER[s.power].shield * DT); s.shield += add; s.energy -= add * 1.2; }
     } else s.shield = Math.min(s.maxShield, s.shield + s.maxShield * 0.012 * DT);
     if (s.docked) {
       s.speed = 0; s.warp = 0;
@@ -523,16 +567,17 @@ export class Game {
       s.speed = v; s.warp = 0; return;
     }
     if (s.turnTo != null) {
-      const d = angDiff(s.h, s.turnTo), m = s.turn * DT * (s.warp ? 0.6 : 1);
+      const d = angDiff(s.h, s.turnTo), m = s.turn * POWER[s.power].turn * DT * (s.warp ? 0.6 : 1);
       if (Math.abs(d) <= m) { s.h = s.turnTo; if (s.kind === 'player') s.turnTo = null; } else s.h += Math.sign(d) * m;
-    } else if (s.turnDir) s.h += s.turnDir * s.turn * DT;
+    } else if (s.evasive > this.time) { s.h += Math.sin(this.time * 2.3 + s.id) * s.turn * 1.1 * DT; s.throttle = 1; }
+    else if (s.turnDir) s.h += s.turnDir * s.turn * POWER[s.power].turn * DT;
     s.h = norm(s.h);
     if (s.warp > 0) {
       if (s.energy <= 5) { s.warp = 0; if (p) this.say(p, 'Warp drive disengaged. Energy is depleted.'); }
-      s.energy -= s.warp * s.warp * 0.45 * DT;
+      s.energy -= s.warp * s.warp * 0.45 * POWER[s.power].warp * DT;
       const tv = warpSpeed(s.warp); s.speed += (tv - s.speed) * Math.min(1, 2.2 * DT);
     } else {
-      const tv = s.throttle * s.impulse;
+      const tv = s.throttle * s.impulse * POWER[s.power].impulse;
       if (s.speed > tv) s.speed = Math.max(tv, s.speed - Math.max(s.impulse * 0.8, s.speed * 3) * DT);
       else s.speed = Math.min(tv, s.speed + s.impulse * 0.45 * DT);
     }
@@ -546,6 +591,37 @@ export class Game {
     if (p) {
       const [sx, sy] = sectorOf(s.x, s.z), k = sectorKey(sx, sy);
       if (k !== p.lastSector) { p.lastSector = k; this.checkMission(p); }
+      this.playerSystems(s, p);
+    }
+  }
+  playerSystems(s, p) {
+    // weapons free: phasers fire on their own at a hostile target in range
+    if (s.fireAtWill && !s.warp && !s.docked && s.phCd <= 0) {
+      let t = this.ships.get(s.target);
+      if (!t || !(this.hostile(s, t) || t.target === s.id || t.lastHitBy === s.id || s.lastHitBy === t.id)) {
+        t = null; let bd = s.range;
+        for (const o of this.ships.values()) { const d = dist(s, o); if (d < bd && (this.hostile(s, o) || o.target === s.id)) { bd = d; t = o; } }
+        if (t) s.target = t.id;
+      }
+      if (t && dist(s, t) <= s.range && s.energy > 80) this.firePhaser(s, null);
+    }
+    // damage control: slow hull repair out of combat
+    if (this.time - s.lastCombat > 12 && s.hull < s.maxHull) s.hull = Math.min(s.maxHull, s.hull + s.maxHull * 0.004 * DT);
+    // automatic stand-down once the fight is over
+    if (s.autoRaised && this.tickN % 20 === 0 && this.time - s.lastCombat > 15) {
+      let threat = false;
+      for (const o of this.ships.values()) if (o.kind === 'npc' && dist(s, o) < 9000 && (this.hostile(s, o) && o.target === s.id)) { threat = true; break; }
+      if (!threat) { s.autoRaised = false; s.alert = 'green'; s.shieldsUp = false; this.send(p, { t: 'allclear' }); }
+    }
+    // salvage: tractor nearby pods and collect them
+    for (const l of this.loot) {
+      const d = Math.hypot(l.x - s.x, l.z - s.z);
+      if (d < 900 && s.speed < 400 && !s.warp) { const k = Math.min(1, 1.5 * DT); l.x += (s.x - l.x) * k; l.z += (s.z - l.z) * k; }
+      if (d < s.size + 60 && l.life > 0) {
+        l.life = 0; p.profile.credits += l.credits; s.torps = Math.min(s.maxTorps, s.torps + l.torps);
+        this.say(p, `Salvage recovered. ${l.credits} credits${l.torps ? ' and two torpedoes' : ''}.`, 0);
+        this.events.push({ e: 'loot', x: l.x, z: l.z });
+      }
     }
   }
   updateTorps() {
@@ -571,6 +647,8 @@ export class Game {
     for (const p of this.players.values()) if (!p.ship && p.dead && this.time - p.dead > 6) { this.spawnPlayer(p, null); this.send(p, { t: 'respawn', you: p.ship.id }); this.say(p, `Replacement hull delivered, Captain. Welcome back aboard the ${p.profile.shipName}.`); }
     for (const s of [...this.ships.values()]) if (!s.dead) this.updateShip(s);
     this.updateTorps();
+    for (const l of this.loot) { l.life -= DT; l.x += l.vx * DT; l.z += l.vz * DT; l.vx *= 0.995; l.vz *= 0.995; }
+    if (this.tickN % 20 === 0) this.loot = this.loot.filter(l => l.life > 0);
     if (this.time - this.lastSpawn > 2) { this.lastSpawn = this.time; this.populate(); }
     if (this.time - this.lastBase > 1) { this.lastBase = this.time; this.baseDefense(); }
     if (this.time - this.lastIncome > 60) {
@@ -594,12 +672,13 @@ export class Game {
       }
       for (const t of this.torps) if (Math.abs(t.x - cx) < 30000 && Math.abs(t.z - cz) < 30000) torps.push([t.id, Math.round(t.x), Math.round(t.z), +t.h.toFixed(2), t.f]);
       const ev = evs.filter(e => Math.abs(e.x - cx) < 40000 && Math.abs(e.z - cz) < 40000);
-      const msg = { t: 's', ents, torps, ev, credits: Math.floor(p.profile.credits) };
+      const loot = this.loot.filter(l => l.life > 0 && Math.abs(l.x - cx) < 30000 && Math.abs(l.z - cz) < 30000).map(l => [l.id, Math.round(l.x), Math.round(l.z)]);
+      const msg = { t: 's', ents, torps, loot, ev, credits: Math.floor(p.profile.credits) };
       if (me) msg.me = {
         id: me.id, hull: me.hull, maxHull: me.maxHull, shield: me.shield, maxShield: me.maxShield, energy: me.energy, maxEnergy: me.maxEnergy,
         torps: me.torps, maxTorps: me.maxTorps, tubes: me.tubes, throttle: me.throttle, warp: me.warp, maxWarp: me.maxWarp, speed: me.speed, impulse: me.impulse,
         docked: me.docked, orbit: me.orbit?.pid || null, target: me.target, ap: me.ap ? { name: me.ap.name, x: me.ap.x, z: me.ap.z } : null,
-        course: p.course ? { name: p.course.name, x: p.course.x, z: p.course.z } : null, shieldsUp: me.shieldsUp, phCd: me.phCd, tpCd: me.tpCd, alert: me.alert, range: me.range, h: me.h,
+        course: p.course ? { name: p.course.name, x: p.course.x, z: p.course.z } : null, shieldsUp: me.shieldsUp, phCd: me.phCd, tpCd: me.tpCd, alert: me.alert, range: me.range, h: me.h, power: me.power, fireAtWill: me.fireAtWill, autoDef: me.autoDef, evasive: me.evasive > this.time, x: me.x, z: me.z,
       };
       this.send(p, msg);
     }

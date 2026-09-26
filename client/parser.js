@@ -3,8 +3,9 @@ const NUM = { zero: 0, oh: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6
 
 export function normalize(text) {
   let t = ' ' + text.toLowerCase().replace(/[^a-z0-9\s.-]/g, ' ').replace(/-/g, ' ') + ' ';
-  t = t.replace(/\b(warp|factor)\s+(to|too)\b/g, '$1 two').replace(/\bwarp factor\b/g, 'warp').replace(/\bfor torpedo/g, 'four torpedo');
+  t = t.replace(/\b(warp|factor)\s+(to|too)\s*$/g, '$1 two').replace(/\bwarp factor\b/g, 'warp').replace(/\bfor torpedo/g, 'four torpedo');
   t = t.replace(/\b(fazer|phaser|laser|faser)s?\b/g, 'phasers').replace(/\btorpedos\b|\btorpedoes\b|\btorpedo\b|\btorps?\b/g, 'torpedo');
+  t = t.replace(/\bstar ?base\b|\bspace ?station\b|\bstar station\b/g, 'starbase').replace(/\b(closes|close by|near by|nearby|near)\b(?! miss)/g, 'nearest');
   t = t.replace(/\bsheilds?\b|\bshield\b/g, 'shields').replace(/\bhale\b|\bhail\b/g, 'hail');
   // number words -> digits
   const toks = t.trim().split(/\s+/), out = [];
@@ -40,6 +41,20 @@ const RULES = [
   R(/\b(escorts?|wing|wingmen|support ships?|drones?|squadron)\b.*\b(attack|engage|go get|take out|fire)\b/, () => ({ k: 'escorts', v: 'attack' })),
   R(/\b(escorts?|wing|wingmen|support ships?|drones?|squadron)\b.*\b(hold|stay|stand by|wait|stop)\b/, () => ({ k: 'escorts', v: 'hold' })),
   R(/\b(escorts?|wing|wingmen|support ships?|drones?|squadron)\b.*\b(follow|form up|regroup|return|defend|protect)\b/, () => ({ k: 'escorts', v: 'follow' })),
+  R(/\b(fire at will|weapons free|free fire|open fire at will|auto ?fire( on)?|automatic fire)\b/, () => ({ k: 'fireAtWill', v: true })),
+  R(/\b(hold fire|cease fire|weapons hold|stop firing|auto ?fire off)\b/, () => ({ k: 'fireAtWill', v: false })),
+  R(/\b(auto(matic)? ?defen[cs]e|auto ?red alert)\b\s*(on|off|enable|disable|engaged|disengaged)?/, m => ({ k: 'autoDef', v: !/off|disable|disengaged/.test(m[3] || 'on') })),
+  R(/\b(balance|equali[sz]e|reset|normal)\b.*\bpower\b|\bpower\b.*\b(balanced|normal)\b/, () => ({ k: 'power', v: 'balanced' })),
+  R(/\b(divert|reroute|route|transfer|all|more|give me|boost|maximum|max)\b.*\bpower\b.*\b(shields|weapons|phasers|engines|thrusters|impulse)\b|\b(reinforce|boost) (the )?(shields|weapons|engines)\b/, m => {
+    const w = m[2] || m[5]; return { k: 'power', v: /shield/.test(w) ? 'shields' : /weapon|phaser/.test(w) ? 'weapons' : 'engines' };
+  }),
+  R(/\b(retreat|get us out of here|run away|flee|withdraw|break off|disengage(?! shields| warp)|fall back|bug out)\b/, () => ({ k: 'retreat' })),
+  R(/\b(evasive( maneuvers?| action| pattern)?|evade|dodge)\b/, () => ({ k: 'evasive' })),
+  R(/\b(follow|tail|shadow|escort)\b\s*(the |that )?(.*)/, m => ({ k: 'follow', q: m[3] || 'target' })),
+  R(/\b(speed up|faster|increase speed|more speed|accelerate|pick up the pace)\b/, () => ({ k: 'speed', v: 0.25 })),
+  R(/\b(slow down|slower|reduce speed|decelerate|ease off|less speed)\b/, () => ({ k: 'speed', v: -0.25 })),
+  R(/\b(full speed|maximum speed|max speed|top speed|flank speed)\b/, () => ({ k: 'fullspeed' })),
+  R(/^(go |move )?(forward|ahead|straight ahead|onward)$/, () => ({ k: 'throttle', v: 0.5 })),
   R(/\b(red alert|battle stations|general quarters)\b/, () => ({ k: 'alert', v: 'red' })),
   R(/\byellow alert\b/, () => ({ k: 'alert', v: 'yellow' })),
   R(/\b(stand down|cancel (red |yellow )?alert|condition green|green alert|secure from)\b/, () => ({ k: 'alert', v: 'green' })),
@@ -60,14 +75,16 @@ const RULES = [
     const v = { full: 1, half: 0.5, quarter: 0.25, '1 quarter': 0.25, 'one third': 0.33, '1 third': 0.33, 'two thirds': 0.66, '2 thirds': 0.66, '3 quarter': 0.75, 'three quarter': 0.75, slow: 0.2, 'dead slow': 0.1, ahead: 1 }[w] ?? 1;
     return { k: 'throttle', v };
   }),
+  R(/\b(heading|bearing|course)\s+(\d{1,3})\b/, m => ({ k: 'heading', v: +m[2] % 360 })),
+  R(/\b(set|plot|lay in)( a| the)? course( for| to)?\s+(.*)/, m => ({ k: 'course', q: m[4], engage: true })),
+  R(/\b(take (?:us|me)|bring us|get us|go|head|navigate|fly|proceed|warp|jump|move|travel|return|course|set sail)( back| over| on)? (to|toward|towards|for|home)\s*(.*)/, m => ({ k: 'course', q: m[3] === 'home' ? 'home' : m[4], engage: true })),
   R(/\b(come about|turn around|reverse course|about face|1 80)\b/, () => ({ k: 'turnBy', v: 180 })),
   R(/\b(hard )?(left|port|right|starboard)\s*(\d+)?\s*(degrees)?\b.*$|\b(turn|bank|veer|come|steer)\s+(to\s+)?(left|port|right|starboard)\s*(\d+)?/, m => {
     const dir = m[2] || m[7], n = +(m[3] || m[8]) || (m[1] ? 90 : 45);
     return { k: 'turnBy', v: (dir === 'left' || dir === 'port') ? -n : n };
   }),
-  R(/\b(heading|bearing|course)\s+(\d{1,3})\b/, m => ({ k: 'heading', v: +m[2] % 360 })),
-  R(/\b(set|plot|lay in)( a| the)? course( for| to)?\s+(.*)/, m => ({ k: 'course', q: m[4], engage: false })),
-  R(/\b(take us|go|head|navigate|fly|proceed|warp|jump|move|return)( back)? (to|toward|towards|for|home)\s*(.*)/, m => ({ k: 'course', q: m[3] === 'home' ? 'home' : m[4], engage: true })),
+  R(/^(sector |coordinates? )?(\d{1,3})( by| x| and| dash)? (\d{1,3})$/, m => ({ k: 'course', q: 'sector ' + m[2] + ' ' + m[4], engage: true })),
+  R(/^(the )?(nearest|next) (starbase|base|station|port|planet|world|star|system|settled world|inhabited planet)\b.*$/, m => ({ k: 'course', q: m[0], engage: true })),
   R(/\b(engage|make it so|punch it|hit it|lets go|go)\b$/, () => ({ k: 'engage' })),
   R(/\bundock|release (the )?(docking )?clamps|disembark|depart\b/, () => ({ k: 'undock' })),
   R(/\b(dock|docking)\b/, () => ({ k: 'dock' })),
