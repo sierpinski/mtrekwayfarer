@@ -83,7 +83,7 @@ export class Voice {
   hush() {
     this.queue = [];
     const q = this.speaking; this.speaking = null;
-    try { speechSynthesis.cancel(); } catch { }
+    try { if (q || speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel(); } catch { }
     q?.done?.();
   }
 }
@@ -107,7 +107,7 @@ export class Sfx {
   _out(node, send = 0.3) { node.connect(this.master); if (send) { const g = this.ctx.createGain(); g.gain.value = send; node.connect(g); g.connect(this.verb); } }
   _env(src, t0, a, d, peak, send) { const g = this.ctx.createGain(); g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), t0 + a); g.gain.exponentialRampToValueAtTime(0.0001, t0 + a + d); src.connect(g); this._out(g, send); return g; }
   _noiseBuf(len) { const b = this.ctx.createBuffer(1, this.ctx.sampleRate * len, this.ctx.sampleRate), d = b.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; return b; }
-  _noise(len) { const s = this.ctx.createBufferSource(); s.buffer = this._noiseBuf(len); return s; }
+  _noise(len) { const s = this.ctx.createBufferSource(); if (!this.noiseBank) this.noiseBank = this._noiseBuf(4); s.buffer = this.noiseBank; s.loop = len > 4; return s; }
   tone(f, type, t0, dur, vol, { to, a = 0.005, send = 0.2, detune = 0 } = {}) {
     const o = this.ctx.createOscillator(); o.type = type; o.frequency.setValueAtTime(f, t0); o.detune.value = detune;
     if (to) o.frequency.exponentialRampToValueAtTime(to, t0 + dur);

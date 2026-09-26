@@ -129,6 +129,10 @@ export class Game {
   // ---------------------------------------------------------------- commands
   command(connId, c, a) {
     const p = this.players.get(connId); if (!p) return;
+    this.commandInner(p, c, a);
+    this.snapFor(p); // instant feedback: the client sees the new state without waiting for the next tick
+  }
+  commandInner(p, c, a) {
     const s = p.ship;
     if (c === 'chat') return this.broadcast({ t: 'chat', from: p.profile.name, text: String(a).slice(0, 200) });
     if (!s) return this.say(p, 'We are awaiting a replacement hull, Captain.');
@@ -659,11 +663,15 @@ export class Game {
       }
     }
     if (this.time - this.lastSave > 30) { this.lastSave = this.time; for (const p of this.players.values()) this.saveProfile(p); }
-    if (this.tickN % 2 === 0) this.snapshot();
+    this.snapshot(); // 20 Hz
   }
   snapshot() {
     const evs = this.events; this.events = [];
-    for (const p of this.players.values()) {
+    for (const p of this.players.values()) this.snapFor(p, evs);
+  }
+  // one player's view; also sent right after their commands (events wait for the regular tick)
+  snapFor(p, evs = []) {
+    {
       const me = p.ship, cx = me ? me.x : p.profile.pos?.x ?? 0, cz = me ? me.z : p.profile.pos?.z ?? 0;
       const R = 70000, ents = [], torps = [];
       for (const s of this.ships.values()) {

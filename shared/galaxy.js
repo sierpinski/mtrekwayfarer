@@ -194,7 +194,9 @@ export class Galaxy {
     let s = this.cache.get(key); if (s) return s;
     const r = rng(hash3(sx, sy, this.seed));
     const ctl = this.control(sx, sy);
-    const ox = sx * SECTOR, oz = sy * SECTOR, cx = ox + SECTOR / 2, cz = oz + SECTOR / 2;
+    // stars wander well off the sector centre (separate stream, so names/types stay stable), which hides the grid
+    const rj = rng(hash3(sx, sy, this.seed ^ 0x5eed)), ox = sx * SECTOR, oz = sy * SECTOR;
+    const cx = ox + SECTOR / 2 + (rj() + rj() - 1) * SECTOR * 0.36, cz = oz + SECTOR / 2 + (rj() + rj() - 1) * SECTOR * 0.36;
     s = { sx, sy, key, ...ctl, planets: [], base: null, star: null, danger: 0 };
     if (ctl.region === 'Intergalactic Void' || sx < 0 || sy < 0 || sx >= GAL || sy >= GAL) { this.cache.set(key, s); s.danger = 0; return s; }
     const nameFaction = ctl.owner && ctl.owner !== 'hollow' ? ctl.owner : pick(r, ['accord', 'sarn', 'khoss']);
@@ -204,9 +206,9 @@ export class Galaxy {
     const starName = makeName(r, nameFaction, 2, 3);
     s.star = { name: starName, type: st.t, color: st.c, radius: st.r * (0.85 + r() * 0.3), x: cx, z: cz };
     s.name = starName;
-    const np = Math.floor(r() * 7);
+    const sr = s.star.radius, np = Math.floor(r() * 7);
     for (let i = 0; i < np; i++) {
-      const orbit = 1500 + i * 520 + r() * 300, ang = r() * Math.PI * 2;
+      const orbit = sr + 900 + i * 560 + r() * 300, ang = r() * Math.PI * 2;
       const type = pick(r, i < 1 ? PTYPES_IN : i < 4 ? PTYPES_MID : PTYPES_OUT);
       const radius = type === 'gas' ? 260 + r() * 180 : 70 + r() * 110;
       const livable = LIVABLE[type];
@@ -224,7 +226,7 @@ export class Galaxy {
     let baseChance = ctl.owner && ctl.owner !== 'hollow' ? 0.05 + 0.28 * ctl.control : (ctl.owner === 'hollow' ? 0.0 : 0.06);
     if (isCap || r() < baseChance) {
       const bf = isCap ? isCap[0] : (ctl.owner && ctl.owner !== 'hollow' ? ctl.owner : 'sarn');
-      const ang = r() * Math.PI * 2, d = 900 + r() * 700;
+      const ang = r() * Math.PI * 2, d = sr + 800 + r() * 900; // always well clear of the corona
       const id = `b:${sx}:${sy}`;
       const nm = isCap && bf === 'accord' ? 'Peterson Station'
         : bf === 'sarn' ? `${makeName(r, 'sarn')} Free Port` : bf === 'khoss' ? `Bastion ${makeName(r, 'khoss')}` : bf === 'ilithi' ? `Spire of ${makeName(r, 'ilithi')}`

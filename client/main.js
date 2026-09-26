@@ -262,7 +262,7 @@ function resolveDest(q) {
   q = (q || '').toLowerCase().replace(/\b(the|a|an|to|for|of|our|at|course|us|me|please)\b/g, ' ').replace(/\s+/g, ' ').trim();
   const me = myPos(); if (!me) return null;
   let m;
-  if ((m = q.match(/(?:sector\s*)?(\d{1,3})\s*(?:,|by|x|and|dash)?\s+(\d{1,3})\b/))) { const sx = +m[1], sy = +m[2]; const s = S.gal.sector(sx, sy); return { name: s.star ? `the ${s.name} system` : `sector ${sx}, ${sy}`, x: sx * SECTOR + SECTOR / 2 + 2500, z: sy * SECTOR + SECTOR / 2 + 2500, stopD: 300 }; }
+  if ((m = q.match(/(?:sector\s*)?(\d{1,3})\s*(?:,|by|x|and|dash)?\s+(\d{1,3})\b/))) { const sx = +m[1], sy = +m[2]; return systemDest(sx, sy); }
   if (/\b(home|residence|apartment|house|estate)\b/.test(q)) { const b = S.gal.body(S.profile.respawn); if (b) return { name: b.name, x: b.x, z: b.z, stopD: (b.radius || 0) + 450, then: b.radius ? 'orbit' : 'dock', body: S.profile.respawn }; }
   if (/\b(mission|contract|objective|job|delivery|destination|waypoint)\b/.test(q) && S.profile.mission) {
     const t = S.profile.mission.target; if (!t) return null;
@@ -307,6 +307,12 @@ function resolveShip(q) {
   return best || (/(nearest|closest)/.test(q) ? list[0].e : null);
 }
 
+function systemDest(sx, sy) {
+  const s = S.gal.sector(sx, sy), st = s.star;
+  if (!st) return { name: `sector ${sx}, ${sy}`, x: sx * SECTOR + SECTOR / 2, z: sy * SECTOR + SECTOR / 2, stopD: 300 };
+  const off = st.radius + 2200;
+  return { name: `the ${s.name} system`, x: st.x + off * 0.7, z: st.z + off * 0.7, stopD: 300 };
+}
 function namedPlace(q) {
   if (!q || q.split(' ').length > 5) return null;
   let best = null, bs = 0.82;
@@ -336,6 +342,7 @@ function handleOrder(text, src) {
   S.missStreak = 0;
   sfx.play('confirm');
   for (const i of intents) exec(i);
+  hud(); // reflect the order on the consoles right away
 }
 function goCourse(d, engage = true, verb = 'Course set for') {
   const e = S.ents.get(S.you);
@@ -348,9 +355,9 @@ function exec(i) {
   const me = S.meData, e = S.ents.get(S.you);
   if (!me && !['help', 'lore', 'fun', 'say', 'map', 'view'].includes(i.k)) return vesta('Stand by. We are between hulls.');
   switch (i.k) {
-    case 'shields': cmd('shields', i.v); vesta(i.v ? (me.docked ? 'Not while docked.' : 'Shields up.') : 'Shields down.', 0); break;
+    case 'shields': cmd('shields', i.v); if (!me.docked) me.shieldsUp = i.v; vesta(i.v ? (me.docked ? 'Not while docked.' : 'Shields up.') : 'Shields down.', 0); break;
     case 'alert':
-      cmd('alert', i.v);
+      cmd('alert', i.v); me.alert = i.v; if (i.v === 'red') me.shieldsUp = true;
       if (i.v === 'red') { sfx.play('alert'); vesta('Red alert.', 0); } else if (i.v === 'yellow') vesta('Yellow alert.', 0); else vesta('Standing down.', 0);
       break;
     case 'torp': case 'phaser': {
@@ -408,9 +415,9 @@ function exec(i) {
     case 'where': whereAreWe(); break;
     case 'map': toggleMap(); break;
     case 'escorts': if (!S.profile.escorts.length) return vesta('We have no escorts. Commission them at any starbase.'); cmd('escorts', i.v); vesta({ attack: 'Escorts engaging.', hold: 'Escorts holding.', follow: 'Escorts forming up.' }[i.v], 0); break;
-    case 'fireAtWill': cmd('fireAtWill', i.v); vesta(i.v ? 'Weapons free. Firing at will.' : 'Holding fire.', 0); break;
-    case 'autoDef': cmd('autoDef', i.v); vesta(`Automatic defense ${i.v ? 'on' : 'off'}.`, 0); break;
-    case 'power': cmd('power', i.v); vesta(i.v === 'balanced' ? 'Power balanced.' : `Power to ${i.v}.`, 0); break;
+    case 'fireAtWill': cmd('fireAtWill', i.v); me.fireAtWill = i.v; vesta(i.v ? 'Weapons free. Firing at will.' : 'Holding fire.', 0); break;
+    case 'autoDef': cmd('autoDef', i.v); me.autoDef = i.v; vesta(`Automatic defense ${i.v ? 'on' : 'off'}.`, 0); break;
+    case 'power': cmd('power', i.v); me.power = i.v; vesta(i.v === 'balanced' ? 'Power balanced.' : `Power to ${i.v}.`, 0); break;
     case 'retreat': cmd('retreat'); sfx.play('warn'); break;
     case 'evasive': cmd('evasive'); vesta('Evasive maneuvers.', 0); break;
     case 'buy': { const item = matchItem(i.q); if (!item) return vesta(`What should I buy? Torpedoes, repairs, upgrades, escorts, or property.`); cmd('buy', item); break; }
@@ -635,6 +642,8 @@ function refreshProfile() {
 }
 
 // ============================================================ HUD (text parts, ~8 Hz)
+function setHTML(sel, html) { const el = typeof sel === 'string' ? $(sel) : sel; if (el._h !== html) { el.innerHTML = html; el._h = html; } }
+function setText(el, t) { if (el.textContent !== t) el.textContent = t; }
 function hud() {
   const m = S.meData, e = S.ents.get(S.you); if (!m || !e) return;
   const [sx, sy] = sectorOf(e.rx, e.rz), sec = S.gal.sector(sx, sy), k = sectorKey(sx, sy);
@@ -648,11 +657,11 @@ function hud() {
   const dest = m.ap || m.course;
   let eta = '';
   if (m.ap) { const dd = Math.hypot(m.ap.x - e.rx, m.ap.z - e.rz), v = Math.max(m.speed, 50); eta = ` · ETA ${dd / v < 60 ? Math.ceil(dd / v) + 's' : Math.ceil(dd / v / 60) + 'm'}`; }
-  $('#hCourse').innerHTML = m.ap ? `<b class="go">▶</b> ${esc(m.ap.name)} <span>${fmtD(Math.hypot(m.ap.x - e.rx, m.ap.z - e.rz))}${eta}</span>` : m.course ? `<b class="laid">◇</b> ${esc(m.course.name)} <span>say ENGAGE</span>` : m.docked ? `⚓ Docked · ${esc(S.gal.body(m.docked)?.name || '')}` : m.orbit ? `◎ Orbiting ${esc(S.gal.body(m.orbit)?.name || '')}` : '<span>No course · say "nearest starbase"</span>';
-  $('#vTorps').innerHTML = [...Array(m.maxTorps)].map((_, i) => `<i class="${i < m.torps ? 'on' : ''}"></i>`).join('');
-  $('#vEsc').innerHTML = S.profile.escorts.map(x => `<i title="${esc(x.name)}">△</i>`).join('') || '<span class="sub">none</span>';
-  const bs = $('#btnShields'); bs.classList.toggle('on', m.shieldsUp); bs.dataset.cmd = m.shieldsUp ? 'lower shields' : 'raise shields'; bs.textContent = m.shieldsUp ? '⛨ SHIELDS UP' : '⛨ SHIELDS';
-  const bd = $('#btnDock'); bd.dataset.cmd = m.docked ? 'undock' : 'dock'; bd.textContent = m.docked ? 'UNDOCK' : 'DOCK';
+  setHTML('#hCourse', m.ap ? `<b class="go">▶</b> ${esc(m.ap.name)} <span>${fmtD(Math.hypot(m.ap.x - e.rx, m.ap.z - e.rz))}${eta}</span>` : m.course ? `<b class="laid">◇</b> ${esc(m.course.name)} <span>say ENGAGE</span>` : m.docked ? `⚓ Docked · ${esc(S.gal.body(m.docked)?.name || '')}` : m.orbit ? `◎ Orbiting ${esc(S.gal.body(m.orbit)?.name || '')}` : '<span>No course · say "nearest starbase"</span>');
+  setHTML('#vTorps', [...Array(m.maxTorps)].map((_, i) => `<i class="${i < m.torps ? 'on' : ''}"></i>`).join(''));
+  setHTML('#vEsc', S.profile.escorts.map(x => `<i title="${esc(x.name)}">△</i>`).join('') || '<span class="sub">none</span>');
+  const bs = $('#btnShields'); bs.classList.toggle('on', m.shieldsUp); bs.dataset.cmd = m.shieldsUp ? 'lower shields' : 'raise shields'; setText(bs, m.shieldsUp ? '⛨ SHIELDS UP' : '⛨ SHIELDS');
+  const bd = $('#btnDock'); bd.dataset.cmd = m.docked ? 'undock' : 'dock'; setText(bd, m.docked ? 'UNDOCK' : 'DOCK');
   const fw = $('#btnFAW'); fw.classList.toggle('on', m.fireAtWill); fw.dataset.cmd = m.fireAtWill ? 'hold fire' : 'fire at will';
   const ad = $('#btnAutoDef'); ad.classList.toggle('on', m.autoDef); ad.dataset.cmd = m.autoDef ? 'auto defense off' : 'auto defense on';
   for (const b of document.querySelectorAll('#power button')) b.classList.toggle('on', b.dataset.p === m.power);
@@ -660,18 +669,19 @@ function hud() {
   const t = S.ents.get(m.target);
   if (t) {
     const dd = Math.hypot(t.rx - e.rx, t.rz - e.rz), inR = dd <= m.range;
-    $('#tgtInfo').innerHTML = `<div class="v" style="color:${isHostile(t) ? 'var(--coral)' : FACTIONS[t.faction].color}">${esc(t.name)}</div><div class="sub">${FACTIONS[t.faction].short} ${esc(t.cls)}-class · T${t.tier} ${isHostile(t) ? '· <b style="color:var(--coral)">HOSTILE</b>' : ''}</div>
-      <div class="tgtrow"><span>RNG <b style="color:${inR ? 'var(--green)' : 'var(--amber)'}">${fmtD(dd)}</b></span><span>BRG <b>${pad3(deg(bearingTo(e, t.rx, t.rz)))}</b></span><span>${inR ? '<b style="color:var(--green)">IN RANGE</b>' : 'OUT OF RANGE'}</span></div>`;
-  } else $('#tgtInfo').innerHTML = '<div class="sub">No target · Tab or "target nearest hostile"</div>';
+    setHTML('#tgtInfo', `<div class="v" style="color:${isHostile(t) ? 'var(--coral)' : FACTIONS[t.faction].color}">${esc(t.name)}</div><div class="sub">${FACTIONS[t.faction].short} ${esc(t.cls)}-class · T${t.tier} ${isHostile(t) ? '· <b style="color:var(--coral)">HOSTILE</b>' : ''}</div>
+      <div class="tgtrow"><span>RNG <b style="color:${inR ? 'var(--green)' : 'var(--amber)'}">${fmtD(dd)}</b></span><span>BRG <b>${pad3(deg(bearingTo(e, t.rx, t.rz)))}</b></span><span>${inR ? '<b style="color:var(--green)">IN RANGE</b>' : 'OUT OF RANGE'}</span></div>`);
+  } else setHTML('#tgtInfo', '<div class="sub">No target · Tab or "target nearest hostile"</div>');
   // contacts
   const list = [...S.ents.values()].filter(x => x.id !== S.you).map(x => ({ x, d: Math.hypot(x.rx - e.rx, x.rz - e.rz) })).sort((a, b) => a.d - b.d).slice(0, 14);
-  $('#contacts').innerHTML = list.map(({ x, d }) => `<div class="ct ${x.id === m.target ? 'on' : ''} ${isHostile(x) ? 'hos' : ''}" data-id="${x.id}"><i style="background:${FACTIONS[x.faction].color}"></i><span>${esc(x.name)} <small>${esc(x.cls)}${x.kind === 'e' ? ' esc' : ''}</small></span><small>${fmtD(d)}</small><em style="width:${x.hull * 100}%"></em></div>`).join('') || '<div class="sub">No ships on sensors</div>';
+  setHTML('#contacts', list.map(({ x, d }) => `<div class="ct ${x.id === m.target ? 'on' : ''} ${isHostile(x) ? 'hos' : ''}" data-id="${x.id}"><i style="background:${FACTIONS[x.faction].color}"></i><span>${esc(x.name)} <small>${esc(x.cls)}${x.kind === 'e' ? ' esc' : ''}</small></span><small>${fmtD(d)}</small><em style="width:${x.hull * 100}%"></em></div>`).join('') || '<div class="sub">No ships on sensors</div>');
 }
-$('#contacts').addEventListener('click', ev => { const r = ev.target.closest('.ct'); if (r) { cmd('target', +r.dataset.id); if (S.meData) S.meData.target = +r.dataset.id; sfx.play('lock'); } });
+$('#contacts').addEventListener('pointerdown', ev => { const r = ev.target.closest('.ct'); if (r) { cmd('target', +r.dataset.id); if (S.meData) S.meData.target = +r.dataset.id; sfx.play('lock'); } });
 
 // ============================================================ graphical instruments (per frame)
 const G = {};
-function ctx(id) { const c = $('#' + id); if (!c) return null; const r = c.getBoundingClientRect(), dpr = Math.min(2, devicePixelRatio); const W = Math.round(r.width * dpr), H = Math.round(r.height * dpr); if (c.width !== W || c.height !== H) { c.width = W; c.height = H; } const g = c.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, r.width, r.height); return [g, r.width, r.height]; }
+const sizeCache = new Map(), ro = new ResizeObserver(es => { for (const e of es) sizeCache.set(e.target, { width: e.contentRect.width, height: e.contentRect.height }); });
+function ctx(id) { const c = $('#' + id); if (!c) return null; if (!sizeCache.has(c)) { sizeCache.set(c, c.getBoundingClientRect()); ro.observe(c); } const r = sizeCache.get(c), dpr = Math.min(2, devicePixelRatio); const W = Math.round(r.width * dpr), H = Math.round(r.height * dpr); if (c.width !== W || c.height !== H) { c.width = W; c.height = H; } const g = c.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, r.width, r.height); return [g, r.width, r.height]; }
 const COL = { teal: '#39d0ff', amber: '#ffb54a', coral: '#ff6b5a', lilac: '#b89cff', green: '#5dff9a', dim: '#3a5470', text: '#cfe6ff' };
 function arc(g, x, y, r, a0, a1, col, w) { g.strokeStyle = col; g.lineWidth = w; g.beginPath(); g.arc(x, y, r, a0, a1); g.stroke(); }
 function drawCompass(m) { // heading tape along the top of the viewscreen
@@ -899,9 +909,10 @@ function drawMap() {
   if (z >= 5 && (x1 - x0) * (y1 - y0) < 12000) {
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
       const s = S.gal.sector(x, y); if (!s.star) continue;
-      g.fillStyle = s.star.color; g.globalAlpha = 0.8; g.fillRect(toX(x + 0.5) - 1, toY(y + 0.5) - 1, z > 12 ? 3 : 2, z > 12 ? 3 : 2); g.globalAlpha = 1;
-      if (s.base) { g.strokeStyle = FACTIONS[s.base.faction].color; g.lineWidth = 1.5; g.strokeRect(toX(x + 0.5) - 4, toY(y + 0.5) - 4, 8, 8); if (z > 14) { g.fillStyle = '#cde'; g.font = '11px Rajdhani'; g.fillText(s.base.name, toX(x + 0.5) + 7, toY(y + 0.5) + 4); } }
-      if (z > 22) { g.fillStyle = '#789'; g.font = '10px Rajdhani'; g.fillText(s.name, toX(x + 0.5) + 4, toY(y + 0.5) - 4); }
+      const px = toX(s.star.x / SECTOR), py = toY(s.star.z / SECTOR);
+      g.fillStyle = s.star.color; g.globalAlpha = 0.8; g.fillRect(px - 1, py - 1, z > 12 ? 3 : 2, z > 12 ? 3 : 2); g.globalAlpha = 1;
+      if (s.base) { g.strokeStyle = FACTIONS[s.base.faction].color; g.lineWidth = 1.5; g.strokeRect(px - 4, py - 4, 8, 8); if (z > 14) { g.fillStyle = '#cde'; g.font = '11px Rajdhani'; g.fillText(s.base.name, px + 7, py + 4); } }
+      if (z > 22) { g.fillStyle = '#789'; g.font = '10px Rajdhani'; g.fillText(s.name, px + 4, py - 4); }
     }
     if (z > 18) { g.strokeStyle = '#ffffff10'; for (let x = x0; x <= x1 + 1; x++) { g.beginPath(); g.moveTo(toX(x), 0); g.lineTo(toX(x), H); g.stroke(); } for (let y = y0; y <= y1 + 1; y++) { g.beginPath(); g.moveTo(0, toY(y)); g.lineTo(W, toY(y)); g.stroke(); } }
   }
@@ -928,7 +939,7 @@ function drawMap() {
   c.addEventListener('pointerup', () => {
     if (map.drag && map.drag.moved < 5 && map.hover) {
       const [x, y] = map.hover, s = S.gal.sector(x, y);
-      const d = s.base ? { x: s.base.x, z: s.base.z, name: s.base.name, then: 'dock', body: s.base.id, stopD: 450 } : { x: x * SECTOR + SECTOR / 2 + 2500, z: y * SECTOR + SECTOR / 2 + 2500, name: s.star ? `the ${s.name} system` : `sector ${x}, ${y}`, stopD: 300 };
+      const d = s.base ? { x: s.base.x, z: s.base.z, name: s.base.name, then: 'dock', body: s.base.id, stopD: 450 } : systemDest(x, y);
       voice.hush(); sfx.play('confirm'); goCourse(d, false, 'Course laid in for');
       setTimeout(drawMap, 200);
     }
@@ -980,7 +991,7 @@ $('#btnMic').onpointerdown = e => { e.preventDefault(); micOn(); };
 $('#btnMic').onpointerup = micOff;
 $('#btnMic').onpointerleave = micOff;
 document.addEventListener('click', e => { const b = e.target.closest('[data-cmd]'); if (b) { sfx.play('click'); handleOrder(b.dataset.cmd, 'button'); } });
-for (const b of document.querySelectorAll('#power button')) b.addEventListener('click', e => { e.stopPropagation(); sfx.play('click'); voice.hush(); cmd('power', b.dataset.p); });
+for (const b of document.querySelectorAll('#power button')) b.addEventListener('click', e => { e.stopPropagation(); sfx.play('click'); voice.hush(); cmd('power', b.dataset.p); if (S.meData) S.meData.power = b.dataset.p; hud(); });
 $('#cmdLine').addEventListener('keydown', e => { if (e.key === 'Enter') { const v = e.target.value.trim(); e.target.value = ''; if (v) handleOrder(v, 'typed'); e.target.blur(); } if (e.key === 'Escape') e.target.blur(); e.stopPropagation(); });
 const held = {};
 addEventListener('keydown', e => {
@@ -1037,7 +1048,7 @@ function drawFrame(now) {
     if (frameN % 2 === 0) { drawHelm(m); drawShieldDisplay(m); drawRings(m); drawTargetGauge(m); }
     sfx.setEngine(m.warp ? 1 : Math.min(1, m.speed / m.impulse), m.warp, m.alert === 'red');
   }
-  if (frameN % 2 === 0) drawPortrait($('#pCaptain').getContext('2d'), captain.look, t, 0);
+  if (frameN % 6 === 0) drawPortrait($('#pCaptain').getContext('2d'), captain.look, t, 0);
   if (S.comm) drawPortrait($('#pComm').getContext('2d'), S.comm.look, t, npcTalking ? 0.5 + 0.5 * Math.sin(t * 22) : 0);
   if (!$('#map').classList.contains('hidden') && Math.floor(t * 4) !== map.lastT) { map.lastT = Math.floor(t * 4); drawMap(); }
 }
