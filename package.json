@@ -1,0 +1,14 @@
+{
+  "name": "mtrek-reborn",
+  "version": "0.1.0",
+  "description": "MTREK: Reborn - a multiplayer starship command game in honor of Chuck L. Peterson's mtrek",
+  "type": "module",
+  "main": "server/server.js",
+  "scripts": {
+    "start": "node server/server.js"
+  },
+  "dependencies": {
+    "three": "^0.186.1",
+    "ws": "^8.21.3"
+  }
+}

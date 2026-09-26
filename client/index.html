@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MTREK: Wayfarer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Oxanium:wght@400;600;800&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{ "imports": { "three": "/lib/three/three.module.js" } }</script>
+</head>
+<body>
+
+<!-- ============================== TITLE ============================== -->
+<section id="title" class="screen">
+  <div class="stars"></div>
+  <div class="title-wrap">
+    <h1>MTREK<small>WAYFARER</small></h1>
+    <p class="tag">One captain. One ship's mind. One vast galaxy.</p>
+    <div id="captainCard" class="captain-card hidden">
+      <canvas id="cardPortrait" width="128" height="128"></canvas>
+      <div><div class="k">Captain</div><div id="cardName" class="v"></div><div id="cardInfo" class="sub"></div></div>
+    </div>
+    <div class="row">
+      <button id="btnNew" class="key amber">New Captain</button>
+      <button id="btnEdit" class="key hidden">Edit Captain</button>
+    </div>
+    <div class="netbox">
+      <div class="row"><button id="btnHost" class="key teal big">Host &amp; Play</button><span class="hint">Runs the game on this computer. Friends can join you.</span></div>
+      <div class="row"><input id="joinIp" placeholder="Host IP, for example 192.168.1.20:7777"><button id="btnJoin" class="key lilac">Join Game</button></div>
+      <div id="netMsg" class="hint"></div>
+    </div>
+    <p class="dedication">In memory of <b>Chuck L. Peterson</b>, creator of MTREK,<br>and in honor of every captain who once flew a starship from a telnet prompt.</p>
+  </div>
+</section>
+
+<!-- ============================== CREATE ============================== -->
+<section id="create" class="screen hidden">
+  <div class="create-wrap panel">
+    <h2>Commission a Captain</h2>
+    <p class="hint">The Meridian Accord's Wayfarer Initiative puts one human-scale captain in command of a ship run by an AI. Tell the Admiralty who you are.</p>
+    <div class="create-grid">
+      <div class="portrait-col">
+        <canvas id="cPortrait" width="256" height="256"></canvas>
+        <button id="cRandom" class="key">Randomize Look</button>
+        <div id="cSkins" class="swatches"></div>
+        <div id="cHairs" class="swatches"></div>
+      </div>
+      <div class="form-col">
+        <label>Captain's Name<input id="cName" maxlength="24" placeholder="e.g. Rhea Castellan"></label>
+        <label>Species</label><div id="cSpecies" class="chips"></div>
+        <div id="cSpeciesDesc" class="hint"></div>
+        <label>Background</label><div id="cBg" class="chips"></div>
+        <div id="cBgDesc" class="hint"></div>
+        <label>Ship Name<input id="cShip" maxlength="24" placeholder="e.g. Lantern"></label>
+        <div class="row"><button id="cBack" class="key">Back</button><button id="cDone" class="key amber big">Accept Commission</button></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================== BRIDGE ============================== -->
+<section id="bridge" class="hidden">
+  <header id="top">
+    <div class="logo">MTREK<span>WAYFARER</span></div>
+    <div id="tShip" class="seg"></div>
+    <div id="tLoc" class="seg"></div>
+    <div id="tRegion" class="seg"></div>
+    <div class="spacer"></div>
+    <div id="tAlert" class="seg alert">CONDITION GREEN</div>
+    <div id="tCredits" class="seg amber"></div>
+    <div id="tDate" class="seg"></div>
+    <button id="btnHelp" class="key small">? Orders</button>
+    <button id="btnSettings" class="key small">⚙</button>
+  </header>
+
+  <aside id="left">
+    <div class="card captain">
+      <canvas id="pCaptain" width="160" height="160"></canvas>
+      <div><div class="k">Commanding</div><div id="capName" class="v"></div><div id="capSub" class="sub"></div></div>
+    </div>
+    <div class="card vesta">
+      <canvas id="pVesta" width="160" height="100"></canvas>
+      <div><div class="k">Ship's Mind</div><div class="v">VESTA</div><div id="vestaState" class="sub">Standing by</div></div>
+    </div>
+    <div class="card mission"><div class="k">Contract</div><div id="missionText" class="sub">None. Hail a starbase or a settled world to ask for work.</div></div>
+    <div id="log" class="card log"></div>
+  </aside>
+
+  <main id="viewport">
+    <canvas id="view"></canvas>
+    <div id="labels"></div>
+    <div class="frame"></div>
+    <div id="speedLine"></div>
+    <div id="interim" class="hidden"></div>
+    <div id="toast"></div>
+    <div id="comm" class="overlay hidden">
+      <div class="comm-head"><span id="commTitle"></span><button class="key small" id="commClose">End Transmission</button></div>
+      <div class="comm-body">
+        <canvas id="pComm" width="220" height="220"></canvas>
+        <div class="comm-text">
+          <div id="commWho" class="v"></div><div id="commSub" class="sub"></div>
+          <div id="commSay" class="say"></div>
+          <div id="commOpts" class="opts"></div>
+        </div>
+      </div>
+    </div>
+    <div id="market" class="overlay hidden">
+      <div class="comm-head"><span id="marketTitle">Market</span><button class="key small" id="marketClose">Close</button></div>
+      <div id="marketList"></div>
+    </div>
+    <div id="map" class="overlay full hidden">
+      <canvas id="mapCanvas"></canvas>
+      <div class="map-legend" id="mapLegend"></div>
+      <div class="map-help">Scroll to zoom. Drag to pan. Click a sector to lay in a course. Press M to close.</div>
+    </div>
+    <div id="help" class="overlay hidden"></div>
+    <div id="settings" class="overlay hidden"></div>
+    <div id="dead" class="overlay full hidden"><h2>SHIP LOST</h2><p id="deadText"></p></div>
+  </main>
+
+  <aside id="right">
+    <div class="card sensors"><div class="k">Sensors <span id="radarRange" class="sub"></span></div><canvas id="radar" width="260" height="260"></canvas></div>
+    <div class="card target" id="targetCard"><div class="k">Target</div><div id="tgtInfo" class="sub">No target</div></div>
+    <div class="card contacts"><div class="k">Contacts</div><div id="contacts"></div></div>
+  </aside>
+
+  <footer id="consoles">
+    <div class="console helm">
+      <div class="ctitle">HELM</div>
+      <div class="readout"><span>HDG</span><b id="hHeading">000</b><span>SPD</span><b id="hSpeed">STOP</b></div>
+      <div id="hCourse" class="sub"></div>
+      <div class="btnrow">
+        <button class="key small" data-cmd="warp 1">W1</button><button class="key small" data-cmd="warp 3">W3</button><button class="key small" data-cmd="warp 5">W5</button><button class="key small" data-cmd="warp 7">W7</button><button class="key small" data-cmd="warp 9">W9</button>
+      </div>
+      <div class="btnrow">
+        <button class="key small" data-cmd="quarter impulse">¼ IMP</button><button class="key small" data-cmd="half impulse">½ IMP</button><button class="key small" data-cmd="full impulse">FULL</button><button class="key small coral" data-cmd="all stop">STOP</button>
+      </div>
+      <div class="btnrow"><button class="key small amber" data-cmd="engage">ENGAGE</button><button class="key small" data-cmd="orbit">ORBIT</button><button class="key small" data-cmd="dock" id="btnDock">DOCK</button><button class="key small" data-cmd="map">MAP</button></div>
+    </div>
+    <div class="console tactical">
+      <div class="ctitle">TACTICAL</div>
+      <div class="btnrow"><button class="key teal" id="btnShields" data-cmd="raise shields">SHIELDS</button><button class="key coral" data-cmd="red alert">RED ALERT</button><button class="key small" data-cmd="stand down">STAND DOWN</button></div>
+      <div class="btnrow"><button class="key amber" data-cmd="fire phasers">PHASERS</button><button class="key amber" data-cmd="fire torpedo">TORPEDO</button><button class="key coral" data-cmd="launch all torpedoes">ALL TORPS</button></div>
+      <div class="btnrow"><button class="key small" data-cmd="target nearest hostile">TGT HOSTILE</button><button class="key small" data-cmd="target next">TGT NEXT</button><button class="key small" data-cmd="scan">SCAN</button><button class="key small" data-cmd="escorts attack">ESC ATK</button></div>
+    </div>
+    <div class="console ops">
+      <div class="ctitle">OPS</div>
+      <div class="bar"><span>HULL</span><div><i id="bHull"></i></div><b id="vHull"></b></div>
+      <div class="bar"><span>SHLD</span><div><i id="bShield"></i></div><b id="vShield"></b></div>
+      <div class="bar"><span>ENRG</span><div><i id="bEnergy"></i></div><b id="vEnergy"></b></div>
+      <div class="readout"><span>TORP</span><b id="vTorps"></b><span>ESC</span><b id="vEsc"></b></div>
+    </div>
+    <div class="console command">
+      <div class="ctitle">COMMAND</div>
+      <div class="btnrow">
+        <button id="btnMic" class="key mic">🎙 HOLD V / CLICK</button>
+        <button id="btnOpenMic" class="key small">OPEN MIC: OFF</button>
+      </div>
+      <div class="btnrow"><button class="key small lilac" data-cmd="hail">HAIL</button><button class="key small" data-cmd="market">MARKET</button><button class="key small" data-cmd="missions">CONTRACTS</button><button class="key small" data-cmd="status report">STATUS</button></div>
+      <input id="cmdLine" placeholder="Type an order, e.g. 'set course for the nearest starbase' (Enter)">
+    </div>
+  </footer>
+</section>
+
+<script type="module" src="main.js"></script>
+</body>
+</html>
